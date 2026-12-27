@@ -1,10 +1,9 @@
 # Roadmap
 
-## Before publication
+## Before distributing packages and images
 
-- Resolve [redistribution rights and notices](docs/development/attribution.md), confirm contribution rights and designate private reporting channels.
-- Record release checks and remaining limitations. Keep simulated results separate from authorized live tests.
-- Obtain explicit owner approval before sharing source or artifacts.
+- Review bundled dependencies and [notices](docs/development/attribution.md) for each artifact.
+- Repeat the [release checks](docs/development/validation.md) on the tagged revision.
 
 ## Follow-up work
 

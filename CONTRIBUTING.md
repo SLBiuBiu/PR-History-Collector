@@ -1,6 +1,6 @@
 # Contributing
 
-Start by reading the [architecture](docs/architecture.md) and [code of conduct](CODE_OF_CONDUCT.md). This checkout is local and unreleased. Keep changes local until the owner authorizes sharing. See [redistribution review](docs/development/attribution.md).
+Start by reading the [architecture](docs/architecture.md) and [code of conduct](CODE_OF_CONDUCT.md). Open an issue for discussion or submit a pull request from your fork. Follow the [security reporting guide](SECURITY.md) for sensitive issues.
 
 A good first change is a clearer setup example or a regression test for a failed collection. Describe the behavior you expect, reproduce it with synthetic inputs, then make the smallest change that passes the test. Include a migration note for changes to settings, stored data or permissions.
 
@@ -34,5 +34,5 @@ uv run --isolated --no-project --with dist/pr_collector-0.1.0-py3-none-any.whl p
 
 - Include a short explanation, tests run and any checks skipped. For provider changes cover missing settings, failure and recovery. Keep real credentials, repository data, state and rendered infrastructure out of fixtures and logs.
 - Use a disposable database only for the optional [pgvector test](docs/providers.md#postgresql). For deployment changes follow the [deployment checks](docs/deployment.md). Keep workflow permissions narrow and untrusted code away from secrets.
-- Confirm you have the right to contribute your changes under the proposed [Apache 2.0 license](LICENSE), including employer permission where needed. Identify third-party material, source, terms and required notices. Leave out material with unclear rights.
+- Confirm you have the right to contribute your changes under the [Apache 2.0 license](LICENSE), including employer permission where needed. Identify third-party material, source, terms and required notices. Leave out material with unclear rights.
 - Check the staged diff for secrets and identifying details. Report sensitive findings [privately](SECURITY.md).

@@ -7,18 +7,18 @@ A GitHub App and local disk are enough to collect history.
 Optional tools search similar changes, propose review rules backed by earlier PRs
 and post a nonblocking checklist from rules you approve.
 
-**[Local release candidate](docs/development/validation.md).** Publication is blocked pending
-[redistribution review](docs/development/attribution.md) and owner authorization.
+Licensed under [Apache 2.0](LICENSE). See [validation results and limitations](docs/development/validation.md).
 
 ![Portal overview showing a selected repository, run controls and recent activity with synthetic data](docs/images/dashboard.png)
 
 ## Run the private portal
 
-From a fresh checkout with Docker Compose, start the portal on loopback.
-The first build downloads the image and dependencies. No credentials are
-needed to explore the console.
+With Git and Docker Compose installed, clone the project and start the portal on loopback.
+The first build downloads the image and dependencies. No credentials are needed to explore the console.
 
 ```sh
+git clone https://github.com/the-peretz/PR-History-Collector.git
+cd PR-History-Collector
 umask 077
 cp .env.example .env
 docker compose up -d --wait

@@ -1,6 +1,6 @@
 # Local release validation for 0.1.0
 
-This record covers the local release candidate. See the [attribution review](attribution.md) for publication blockers. The [contributor guide](../../CONTRIBUTING.md) explains how to run checks.
+These checks cover the 0.1.0 candidate at `8873c1c`. See the [attribution review](attribution.md) for scope. The [contributor guide](../../CONTRIBUTING.md) explains how to run checks.
 
 ## Tested locally
 
@@ -10,7 +10,7 @@ This record covers the local release candidate. See the [attribution review](att
 - Helm lint and rendering for filesystem and AWS settings. Terraform formatting, initialization without a backend, validation and four mock plans. Actionlint checked workflow syntax.
 - The dependency audit found no known advisories for all 81 locked runtime packages across platforms, including optional dependencies. This is a point-in-time result. Recheck the target platform and container separately.
 
-## Before sharing
+## Before distributing release artifacts
 
 1. Repeat the checks on the release revision. Scan the full Git history and unpacked distributions for secrets, private identifiers, local settings and state. Inspect the source ZIP, wheel and source distribution. Install both Python artifacts in separate environments and check all eight commands and portal resources.
 2. Resolve redistribution rights and notices, choose a private security reporting channel and obtain explicit publication authorization.
