@@ -79,7 +79,13 @@ def test_budget():
     assert len(json.dumps(result)) <= 40000
 
 
-def test_mcp_http(history, monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_mcp_http(history, monkeypatch, enabled):
+    monkeypatch.setenv("ENABLE_AI_REVIEW", str(enabled).lower())
+    monkeypatch.setenv("VECTOR_PROVIDER", "none")
+    model = Mock()
+    model.generate.return_value.text = "[[0,0,2]]"
+    monkeypatch.setattr("mcp_server.server.generator_from_env", lambda: model)
     pytest.importorskip("fastmcp")
     import pytest_socket
 
@@ -115,7 +121,14 @@ def test_mcp_http(history, monkeypatch):
         doc = {"rules": [{"rule": "Test all input paths."}], "generated_at": "2025-01-01", "rules_hash": "abc"}
         monkeypatch.setattr("mcp_server.server.approved_rules", lambda history, repo: doc)
         approved = rpc("tools/call", name="get_repo_rules", arguments={"repo": "lib"})
-        assert approved["structuredContent"] == {"status": "ok", **doc}
+        if enabled:
+            assert approved["structuredContent"]["ai_review"] is True
+            files = [{"filename": "a", "patch": "@@ -1 +2 @@\n+code"}]
+            args = dict(repo="lib", rules_hash=doc["rules_hash"], files=files)
+            result = rpc("tools/call", name="review_changes", arguments=args)
+            assert result["structuredContent"] == {"findings": [[0, 0, 2]]}
+        else:
+            assert approved["structuredContent"] == {"status": "ok", **doc}
 
 
 def test_budget_preserves_pagination_and_complete_rules():
@@ -150,3 +163,72 @@ def test_mcp_rejects_secret_crossing_query_limit_before_lookup(history, monkeypa
     tools["get_similar_prs"]("fix", [path[24:]], "lib")
     sent = adapter.lookup.call_args.args[1]
     assert sent.endswith("***REDACTED***") and "ghp_" not in sent
+
+
+@pytest.fixture
+def review(history, monkeypatch):
+    monkeypatch.delenv("ENABLE_AI_REVIEW", raising=False)
+    model = Mock()
+    factory = Mock(return_value=model)
+    monkeypatch.setattr("mcp_server.server.generator_from_env", factory)
+    assert "review_changes" not in make_tool_impls(history)
+    factory.assert_not_called()
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    monkeypatch.setenv("VECTOR_PROVIDER", "none")
+    doc = {"rules_hash": "a" * 64, "rules": [{"rule": "Check rollback"}], "generated_at": "date"}
+    approved = Mock(return_value=doc)
+    monkeypatch.setattr("mcp_server.server.approved_rules", approved)
+    model.generate.return_value.text = "[[0,0,7]]"
+    lookup = Mock()
+    tools = make_tool_impls(history, lookup)
+    assert tools["get_repo_rules"]("lib")["ai_review"] is True
+    patches = [{"filename": "lib.py", "patch": "@@ -5,2 +6,2 @@\n ctx\n-unsafe\n+password=hidden"}]
+    return tools["review_changes"], patches, factory, approved, lookup
+
+
+def test_mcp_review_scope_and_budget(review):
+    call, patches, factory, approved, lookup = review
+    with pytest.raises(ValueError):
+        call("other/lib", "a" * 64, patches)
+    for digest, files in [
+        ("b" * 64, patches),
+        ("a" * 64, patches * 11),
+        ("a" * 64, [dict(patches[0], patch="+" * 30000)]),
+    ]:
+        with pytest.raises(RuntimeError):
+            call("lib", digest, files)
+    model = factory.return_value
+    model.generate.assert_not_called()
+    for _ in range(2):
+        assert call("lib", "a" * 64, patches) == {"findings": [[0, 0, 7]]}
+    factory.assert_called_once_with()
+    lookup.assert_not_called()
+    prompt = model.generate.call_args.args[0]
+    assert "hidden" not in prompt and "REDACTED" in prompt and "Check rollback" in prompt
+    approved.side_effect = [approved.return_value, {}]
+    with pytest.raises(RuntimeError):
+        call("lib", "a" * 64, patches)
+
+
+@pytest.mark.parametrize(
+    "answer", ["raw", "[[true,0,7]]", "[[0,0,6]]", "[[0,-1,7]]", "[[1,0,7]]", '[[0,0,7,"unsafe"]]', "[[0,0,7],[0,0,7]]"]
+)
+def test_mcp_review_invalid(review, answer):
+    call, patches, factory, *_ = review
+    factory.return_value.generate.return_value.text = answer
+    with pytest.raises(RuntimeError, match="^History lookup failed$"):
+        call("lib", "a" * 64, patches)
+
+
+def test_mcp_review_similar(review, monkeypatch, history):
+    call, patches, factory, _, lookup = review
+    monkeypatch.setenv("VECTOR_PROVIDER", "pgvector")
+    lookup.return_value = [dict(repo="example/lib", pr_number=2, score=1)]
+    history.record = Mock(return_value=dict(number=2, title="Rollback password=private"))
+    call("lib", "a" * 64, patches)
+    prompt = factory.return_value.generate.call_args.args[0]
+    assert "Rollback" in prompt and "private" not in prompt
+    lookup.return_value[0]["repo"] = "example/ui"
+    with pytest.raises(RuntimeError):
+        call("lib", "a" * 64, patches)
+    assert factory.return_value.generate.call_count == 1

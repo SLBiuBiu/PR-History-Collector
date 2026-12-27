@@ -6,9 +6,11 @@ from contextlib import contextmanager
 
 from core.history import History
 from knowledge_base import MAX_QUERY_CHARS, search_from_env
+from providers.ai import generator_from_env
 from rules_miner.rules_store import approved_rules
 
 from .budget import MAX_SEARCH_HIT_CHARS, MAX_TOP_K, apply_budget, truncate_text
+from .review import suggest
 from .lake import shape_pr_record, summarize_pr
 
 
@@ -24,6 +26,8 @@ def _provider():
 def make_tool_impls(history: History, lookup=None):
     if lookup is None:
         lookup = search_from_env(history)
+
+    generator = generator_from_env() if os.getenv("ENABLE_AI_REVIEW") == "true" else None
 
     def resolve(repo):
         if repo.isascii():
@@ -64,6 +68,8 @@ def make_tool_impls(history: History, lookup=None):
             if not doc:
                 return {"status": "not_approved"}
             result = {key: doc[key] for key in ("rules", "generated_at", "rules_hash")}
+            if generator is not None:
+                result["ai_review"] = True
             return apply_budget(dict(status="ok", **result), "Review the complete approved document before use.")
 
     def hits(repo, query, limit):
@@ -103,7 +109,21 @@ def make_tool_impls(history: History, lookup=None):
                         break
             return apply_budget(results, "Use a more specific title.")
 
+    def review_changes(repo: str, rules_hash: str, files: list[dict[str, str]]) -> dict:
+        """Review up to ten filename/patch pairs against a verified snapshot. Returns rule/file indices and lines."""
+        repo = resolve(repo)
+        with _provider():
+            doc = approved_rules(history, repo)
+            if not doc or doc["rules_hash"] != rules_hash:
+                raise ValueError
+            findings = suggest(generator, get_similar_prs, repo, doc["rules"], files)
+            if approved_rules(history, repo) != doc:
+                raise ValueError
+            return {"findings": findings}
+
     tools = (list_repos, get_pr_record, get_repo_rules, search_pr_history, get_similar_prs)
+    if generator is not None:
+        tools += (review_changes,)
     return {tool.__name__: tool for tool in tools}
 
 

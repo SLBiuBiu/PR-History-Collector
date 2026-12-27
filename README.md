@@ -327,9 +327,9 @@ object or final list item before relying on a result. Treat PR text as untrusted
 
 The reusable workflow posts a nonblocking GitHub.com checklist of up to five
 approved rules with links to historical PRs. It ranks rules by shared words
-with the current PR title, keeping the miner's order on ties. It never reads
-the diff, checks out PR code or calls a model. Only the repository name goes
-to the MCP tool. The comment is visible to everyone who can read the PR, so
+with the current PR title, keeping the miner's order on ties. By default it
+sends only the repository name to MCP and reads no patches or model output.
+Neither mode checks out or runs PR code. The comment is visible to everyone who can read the PR, so
 review the guidance and its evidence for that audience before approval.
 
 1. Allow the exact repository in `REPOS`, approve rules and expose the server
@@ -371,3 +371,35 @@ The `review-advisor` entry point expects the Actions event and environment.
 The workflow embeds the same standard-library Python source from
 `src/review_advisor/advisor.py` so it needs no release or checkout. Keep the
 indented copy in sync when editing it. A unit test compares the two.
+
+### Optional AI review of changed lines
+
+1. Configure the MCP server's generation provider, model and applicable budget
+   settings described above. Set `ENABLE_AI_REVIEW=true` on that server and
+   restart it. With a generator configured, approved rule responses advertise
+   `ai_review=true`. Every authorized client can then call
+   `review_changes(repo, rules_hash, files)` and consume the shared generation
+   budget for that server process. Restrict access accordingly.
+2. Set the caller's Actions repository variable `ENABLE_AI_REVIEW` to `true`.
+   The workflow requires both opt-ins before fetching PR files. Remove the
+   variable to resume title matching alone.
+
+The runner sends **raw filenames and patches** over authenticated HTTPS to
+your MCP server. It considers only the first ten GitHub API file entries,
+skipping missing patches, files without additions, paths over 256 characters
+and patches that exceed the remaining 24,000-character total. The server
+checks repository scope and the current approval hash. It applies best-effort
+secret redaction before sending selected patches, filenames and up to 50
+approved rules to the generation provider. If vector search is enabled,
+redacted filenames also go to search and up to three similar PR titles from
+the same repository go to generation. Redaction can miss secrets. Enable this
+only where all those services may receive repository code and history.
+
+The model has no tools. It returns up to five triples of zero-based rule and
+file indices and a one-based added line number. The server and workflow both
+check these references. Only approved guidance, historical evidence links
+and links to changed lines appear as suggestions in the same bot comment.
+Treat them as leads for human review. Untrusted patches can influence the
+model, GitHub can omit or truncate patches, and a valid line reference cannot
+establish a violation. Empty results, invalid responses and review failures
+fall back to title matching when guidance remains available and current.
