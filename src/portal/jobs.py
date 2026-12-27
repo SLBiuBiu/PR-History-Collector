@@ -1,3 +1,5 @@
+import fcntl
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -17,38 +19,68 @@ COMMANDS = {
 }
 
 
-def local_runner(action, repo, env):
-    argv = [sys.executable, "-m", *COMMANDS[action]]
+class IncompleteCollection(Exception):
+    """Only fixed, credential-free messages may cross this boundary."""
+
+
+def local_runner(action, repo, env, *, lock_fd):
+    argv = [sys.executable, "-I", "-m", "portal.worker", *COMMANDS[action]]
     if action not in {"collect", "backfill", "init"}:
         argv.extend(["--repo", repo])
-    return (
-        subprocess.run(
-            argv, env=env, timeout=3600, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        ).returncode
-        == 0
+    result = subprocess.run(
+        argv,
+        env=env,
+        pass_fds=(lock_fd,),
+        timeout=3600,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+    if result.returncode == -signal.SIGALRM:
+        raise subprocess.TimeoutExpired(argv, 3600)
+    if action in {"collect", "backfill"}:
+        if result.returncode == 20:
+            raise IncompleteCollection("Skipped because another collector holds the lock.")
+        if result.returncode == 21:
+            raise IncompleteCollection("Collection halted at the embedding spend limit.")
+    return result.returncode == 0
 
 
 def enqueue(state, background, runner, action, repo, env):
-    with state.connect() as db:
-        try:
+    lock = None
+    try:
+        if runner is local_runner:
+            # Close only. LOCK_UN would also release a surviving child's inherited lock.
+            lock = state.path.with_name("worker.lock").open("a")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with state.connect() as db:
             row = db.execute(
                 """INSERT INTO runs(repo,action,status,message,started)
                     VALUES(?,?,'running','',?) RETURNING *""",
                 (repo, action, now()),
             ).fetchone()
-        except sqlite3.IntegrityError:
+    except Exception as exc:
+        if lock:
+            lock.close()
+        if isinstance(exc, (sqlite3.IntegrityError, BlockingIOError)):
             raise HTTPException(409, "A job is already running") from None
+        raise
 
     def execute():
         message = "Job failed. Check provider configuration, permissions, budget and repository locks."
         try:
-            if runner(action, repo, env):
+            kwargs = {"lock_fd": lock.fileno()} if lock else {}
+            if runner(action, repo, env, **kwargs):
                 message = ""
+        except IncompleteCollection as exc:
+            message = str(exc)
         except subprocess.TimeoutExpired:
             message = "Job exceeded the time limit"
         except Exception:
             pass
+        finally:
+            if lock:
+                lock.close()
         with state.connect() as db:
             db.execute(
                 "UPDATE runs SET status=?,message=?,finished=? WHERE id=? AND status='running'",

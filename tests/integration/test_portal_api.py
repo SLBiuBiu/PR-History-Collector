@@ -166,7 +166,7 @@ def test_oidc(state, monkeypatch, respx_mock, test_private_key):
 def test_runner(mocker):
     run = mocker.patch("portal.jobs.subprocess.run")
     run.return_value.returncode = 0
-    assert local_runner("retry-index", REPO, {})
+    assert local_runner("retry-index", REPO, {}, lock_fd=42)
     assert run.call_args.args[0][-3:] == ["--retry", "--repo", REPO]
     assert run.call_args.kwargs["timeout"] > 0
 
@@ -189,3 +189,40 @@ def test_repos_costs_busy(state, monkeypatch):
         with sqlite3.connect(state / "portal.db") as db:
             db.execute("INSERT INTO runs(repo,action,status) VALUES(?, 'mine','running')", (REPO,))
         assert c.post("/api/runs", json=dict(repo=body["repo"], action="mine")).status_code == 409
+
+
+@pytest.mark.parametrize("code,reason", [(20, "lock"), (21, "spend")])
+def test_managed_outcome_and_restart_lock(state, monkeypatch, mocker, code, reason):
+    import fcntl
+
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM", secrets.token_urlsafe())
+    monkeypatch.setenv("GITHUB_APP_ID", "17")
+    monkeypatch.setenv("GITHUB_INSTALLATION_ID", "18")
+    run = mocker.patch("portal.jobs.subprocess.run")
+    run.return_value.returncode = code
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        job = dict(repo=REPO, action="collect")
+        with (state / "worker.lock").open("a") as surviving_worker:
+            fcntl.flock(surviving_worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert c.post("/api/runs", json=job).status_code == 409
+            run.assert_not_called()
+        assert c.post("/api/runs", json=job).status_code == 202
+        row = c.get("/api/runs").json()[0]
+        assert row["status"] == "failed" and reason in row["message"]
+        assert run.call_args.kwargs["pass_fds"]
+        assert run.call_args.kwargs["env"]["COLLECTOR_STRICT_EXIT"] == "1"
+
+
+def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
+    import sys
+    from portal import worker
+
+    monkeypatch.setattr(sys, "argv", ["portal.worker", "rules_miner", "mine", "--repo", REPO])
+    mocker.patch.object(worker.signal, "signal")
+    alarm = mocker.patch.object(worker.signal, "alarm")
+    execute = mocker.patch.object(worker.runpy, "run_module")
+    worker.main()
+    alarm.assert_called_once_with(3600)
+    execute.assert_called_once_with("rules_miner", run_name="__main__", alter_sys=True)
+    assert sys.argv == ["rules_miner", "mine", "--repo", REPO]

@@ -195,6 +195,8 @@ def _managed(cfg: Config | None) -> None:
                 "skipped_locked", counts={}, input_tokens=0, output_tokens=0, est_cost_usd=0.0, cost_basis=COST_BASIS
             )
             print(json.dumps({"skipped": "locked"}))
+            if os.getenv("COLLECTOR_STRICT_EXIT") == "1":
+                raise SystemExit(20)
             return
         try:
             try:
@@ -237,6 +239,8 @@ def _managed(cfg: Config | None) -> None:
             release_collector_lock(s3, cfg.s3_bucket, lock_etag)
     print(json.dumps(summary))
     log.info("run_summary %s", json.dumps(summary, sort_keys=True))
+    if status == "spend_halted" and os.getenv("COLLECTOR_STRICT_EXIT") == "1":
+        raise SystemExit(21)
     if summary["run_failed"]:
         sys.exit(1)
 

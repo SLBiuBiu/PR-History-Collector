@@ -153,4 +153,4 @@ def environment(action, repo, config):
     env = {key: os.environ[key] for key in names if os.getenv(key)}
     env.update({k: v for k, v in config["values"].items() if v})
     env.update({key: secret(key) for key in credentials})
-    return dict(env, REPOS=repo, FULL_BACKFILL=str(action == "backfill").lower())
+    return dict(env, REPOS=repo, FULL_BACKFILL=str(action == "backfill").lower(), COLLECTOR_STRICT_EXIT="1")

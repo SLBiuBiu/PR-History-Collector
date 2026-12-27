@@ -87,3 +87,18 @@ changes. For `GITHUB_PRIVATE_KEY_PEM`, `OPENAI_API_KEY`, `PGVECTOR_DSN`,
 or append `_FILE` to name a mounted file. Fixed file references take precedence.
 Rotated provider files are read on the next job. Only submit nonsecret values
 in editable fields. Checks report missing fields without contacting providers.
+
+## Local worker recovery
+
+Keep `worker.lock` in the state directory on a POSIX filesystem supporting
+`flock`. The API reserves the lock before accepting a local run. The child
+inherits it and sets its own one-hour alarm. If the API crashes, a restarted
+service records the interrupted run as failed because its outcome is unknown.
+The child may still finish writes. New jobs receive HTTP 409 until it exits.
+Never remove the lock file to clear a busy state.
+
+Portal jobs set `COLLECTOR_STRICT_EXIT=1`. A managed collection skipped
+because another collector holds the lock exits with code 20. Reaching the
+embedding spend limit exits with code 21. Both produce failed portal runs
+with distinct messages. Wait for the other collector or review the budget
+before retrying. The standalone CLI keeps its original exit behavior by default.

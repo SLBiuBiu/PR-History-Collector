@@ -665,3 +665,15 @@ def test_lock_service_error_is_sanitized_in_run_record_and_traceback(wired, monk
     assert "sensitive example" not in "".join(traceback.format_exception(exc.value))
     assert "sensitive example" not in _last_record(wired.s3)["error"]
     assert wired.cw.metrics == {"RunFailed": 1.0}
+
+
+@pytest.mark.parametrize("locked,exit_code", [(True, 20), (False, 21)])
+def test_strict_managed_exit_codes(wired, monkeypatch, locked, exit_code):
+    monkeypatch.setenv("COLLECTOR_STRICT_EXIT", "1")
+    if locked:
+        now = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        wired.s3.objects[LOCK_KEY] = json.dumps({"run_id": "other", "acquired_at": now}).encode()
+    _run_patch(monkeypatch, CapturingRun(result={"run_failed": False, "halted": True}))
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == exit_code
