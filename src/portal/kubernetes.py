@@ -170,9 +170,9 @@ class KubernetesRunner:
                         message = TIMEOUT if condition.get("reason") == "DeadlineExceeded" else FAILED
                         return self.finish(state, row["id"], message)
         except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
-            pass
-        if age > DEADLINE + 120:
-            self.finish(state, row["id"], TIMEOUT)
+            # Only Kubernetes can confirm termination. An elapsed deadline alone
+            # cannot release the slot while a worker might still be running.
+            return
 
     @staticmethod
     def finish(state, run_id, message):

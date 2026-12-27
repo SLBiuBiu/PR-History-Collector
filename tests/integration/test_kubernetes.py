@@ -84,18 +84,25 @@ def test_launch_and_restart(cluster):
         assert db.execute("select status from runs").fetchone()[0] == "succeeded"
 
 
-def test_timeout(cluster):
-    _, responses = cluster
-    responses.extend([httpx.Response(201), httpx.Response(200, json={})])
+@pytest.mark.parametrize("status", [httpx.Response(200, json={"status": {"active": 1}}), httpx.Response(503)])
+def test_overdue_job_retains_slot_until_confirmed_absent(cluster, status):
+    requests, responses = cluster
+    responses.extend([httpx.Response(201), status, httpx.Response(404)])
     runner = KubernetesRunner()
     state = State()
     submit(state, runner)
     with state.connect() as db:
         db.execute("update runs set started=1")
-    runner.reconcile(state)
+    with pytest.raises(HTTPException) as exc:
+        submit(state, runner)
+    assert exc.value.status_code == 409
+    assert [request[0] for request in requests] == ["POST", "GET"]
     with state.connect() as db:
         row = db.execute("select * from runs").fetchone()
-        assert row["status"] == "failed" and "time" in row["message"]
+        assert row["status"] == "running" and row["finished"] is None
+    runner.reconcile(state)
+    with state.connect() as db:
+        assert db.execute("select status from runs").fetchone()[0] == "failed"
 
 
 def test_scope_and_validation(cluster, monkeypatch):
