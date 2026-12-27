@@ -31,6 +31,32 @@ subject IDs without spaces in `OIDC_ADMIN_SUBJECTS` and `OIDC_READER_SUBJECTS`.
 Unknown subjects are denied. Admin wins on overlap. Use `PORTAL_AUTH=oidc`
 to disable local login and setup. The default is `local`.
 
+## Using the console
+
+Open http://127.0.0.1:8080/ on the host, or visit your private HTTPS
+origin. Enter the bootstrap secret and new credentials on first use.
+Subsequent visits offer the configured sign-in methods. Use **Sign out**
+before leaving a shared device.
+
+1. In **Providers**, check which server credentials are present. Set the
+   GitHub App ID, installation ID and history window, then save. Configure
+   models, positive USD budgets and per-million token rates before running
+   paid jobs. Refresh reloads saved values and discards unsaved edits.
+2. **Add repository** accepts an owner/name. Enable mining if desired.
+   Saving selects the default repository. Use **Repositories** to change
+   that default, edit mining or remove access. The repository picker on
+   **Overview** changes the target for that run only.
+3. On **Overview**, choose the action and resolve any listed missing
+   settings. Start the run, then expand its entry in **Runs** for timing
+   and status. Active runs update automatically. After a connection error,
+   refresh and check the run list before submitting again.
+4. After mining, open **Rules**, choose a repository and check each
+   recommendation against the listed pull requests. Approval applies to
+   the entire displayed hash. If the candidate changed, refresh and review
+   the replacement before approving.
+5. Check **Help** for cost coverage, indexing and recovery. Readers can
+   inspect the same state without making changes.
+
 ## HTTP contract
 
 Use JSON and the same origin throughout. Send the session cookie and

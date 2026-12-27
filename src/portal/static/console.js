@@ -1,0 +1,391 @@
+"use strict";
+
+const $ = selector => document.querySelector(selector);
+const target = $('[name="target"]');
+const action = $('[name="action"]');
+const review = $('[name="review"]');
+const dialog = $("dialog");
+let session, repos, settings, runs;
+let refreshTimer, reviewVersion = 0;
+const admin = () => session?.role === "admin";
+
+function node(tag, text, className = "") {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+function button(text, click, className) {
+  const el = node("button", text, className);
+  el.onclick = () => perform(click);
+  return el;
+}
+
+function message(text) {
+  const el = dialog.open ? $("#problem") : $("#message");
+  el.textContent = text;
+  if (text && !dialog.open) {
+    el.append(button("Dismiss", () => message("")));
+  }
+}
+
+async function perform(task) {
+  if (document.body.inert) return;
+  document.body.inert = true;
+  dialog.inert = true;
+  message("");
+  $("#notice").textContent = "";
+  try {
+    await task();
+  } catch (error) {
+    message(error.message);
+    if ($("#shell").hidden && $("#gate").hidden) {
+      $("#loading").replaceChildren(button("Reconnect", connect));
+    }
+  } finally {
+    document.body.inert = false;
+    dialog.inert = false;
+    if (dialog.open) dialog.querySelector("input").focus();
+  }
+}
+
+async function request(path, method = "GET", data) {
+  const headers = {};
+  if (data) headers["Content-Type"] = "application/json";
+  if (session?.csrf && method !== "GET") headers["X-CSRF-Token"] = session.csrf;
+  let response, result;
+  try {
+    response = await fetch("/api/" + path, {
+      method, headers, body: JSON.stringify(data), signal: AbortSignal.timeout(20000),
+    });
+    result = await response.json();
+  } catch {
+    throw new Error("Portal unavailable. Check your connection and refresh before retrying.");
+  }
+  if (response.status === 401 && session?.username) {
+    showGate({...session, username: null, role: null, csrf: null});
+    throw new Error("Your session expired. Sign in again.");
+  }
+  if (!response.ok) throw new Error(result.detail || "Request failed. Refresh and try again.");
+  return result;
+}
+
+function showGate(state) {
+  session = state;
+  clearTimeout(refreshTimer);
+  reviewVersion++;
+  dialog.close();
+  $("#shell").hidden = $("#loading").hidden = true;
+  $("#gate").hidden = false;
+  const form = $("#auth");
+  form.reset();
+  $("#candidate").replaceChildren();
+  form.hidden = !state.local;
+  $("#oidc").hidden = !state.oidc;
+  $("#bootstrap").hidden = form.elements.secret.disabled = !state.bootstrap;
+  form.elements.secret.required = state.bootstrap;
+  form.elements.password.autocomplete = state.bootstrap ? "new-password" : "current-password";
+  $("#welcome").textContent = state.bootstrap ? "Create administrator" : "Sign in";
+  form.querySelector("button").textContent = state.bootstrap ? "Create account" : "Sign in";
+}
+
+$("#auth").onsubmit = event => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.target));
+  perform(async () => {
+    const state = await request(session.bootstrap ? "bootstrap" : "login", "POST", data);
+    event.target.reset();
+    await connect(state);
+  });
+};
+
+$("#logout").onclick = () => perform(async () => {
+  showGate(await request("logout", "POST"));
+  location.replace("/");
+});
+
+async function connect(state) {
+  clearTimeout(refreshTimer);
+  session = state || await request("session");
+  if (!session.username) return showGate(session);
+  $("#gate").hidden = true;
+  $("#loading").hidden = !$("#shell").hidden;
+  [repos, settings, runs] = await Promise.all(["repos", "settings", "runs"].map(path => request(path)));
+  $("#loading").hidden = true;
+  $("#shell").hidden = false;
+  $("#user").textContent = session.username;
+  $("#role").textContent = admin() ? "Administrator" : "Reader · view only";
+  renderRepos();
+  renderSettings();
+  renderRuns();
+  void showCost();
+  await navigate();
+}
+
+async function showCost() {
+  $("#cost").textContent = "Loading…";
+  try {
+    const {estimated_usd: cost} = await request("costs");
+    $("#cost").textContent = cost == null ? "Unavailable" :
+      cost > 0 && cost < 0.01 ? "< $0.01" : "$" + cost.toFixed(2);
+  } catch (error) {
+    $("#cost").textContent = "Unavailable";
+    message(error.message);
+  }
+}
+
+async function navigate() {
+  if ($("#shell").hidden) return;
+  const links = [...document.querySelectorAll("nav a")];
+  const current = links.find(link => link.hash === location.hash) || links[0];
+  for (const link of links) {
+    $(link.hash).hidden = link !== current;
+    if (link === current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  $("#title").textContent = current.textContent;
+  $("#add").hidden = !admin() || !["#overview", "#repositories"].includes(current.hash);
+  window.scrollTo(0, 0);
+  if (current.hash === "#rules") await showRules();
+}
+
+window.onhashchange = () => navigate().catch(error => message(error.message));
+$("#reload").onclick = () => perform(() => connect());
+
+function edit(repo) {
+  $("#repoTitle").textContent = repo ? "Edit repository" : "Add repository";
+  const {mine, repo: name} = $("#repository").elements;
+  mine.checked = !!repo?.mine;
+  name.value = repo?.repo || "";
+  name.readOnly = !!repo;
+  $("#problem").textContent = "";
+  dialog.showModal();
+}
+
+$("#add").onclick = () => edit();
+$("#cancel").onclick = () => dialog.close();
+$("#repository").onsubmit = event => {
+  event.preventDefault();
+  const {repo, mine} = event.target.elements;
+  perform(async () => {
+    const name = repo.value.trim().toLowerCase().replace(/\.git$/, "");
+    if (!repo.readOnly && repos.some(item => item.repo === name)) {
+      throw new Error("Already configured. Use Edit to change mining.");
+    }
+    await saveRepo({repo: name, mine: mine.checked});
+  });
+};
+
+async function saveRepo(repo) {
+  await request("repos", "POST", {...repo, selected: true});
+  dialog.close();
+  await connect();
+  $("#notice").textContent = "Selected " + repo.repo;
+}
+
+function renderRepos() {
+  const selected = repos.find(item => item.selected) || repos[0];
+  $("#count").textContent = repos.length;
+  $("#mining").textContent = repos.filter(item => item.mine).length + " enabled for mining";
+  for (const select of [target, review]) {
+    select.replaceChildren(...repos.map(({repo}) => new Option(repo, repo)));
+    if (selected) select.value = selected.repo;
+    else select.add(new Option("No repositories", ""));
+    select.disabled = !selected;
+  }
+  const list = $("#list");
+  list.replaceChildren();
+  if (!selected) list.append(node("p", "No repositories configured.", "empty"));
+  for (const repo of repos) {
+    const row = node("div", "", "row item");
+    const name = node("div", repo.repo, "name");
+    name.append(node("small", repo.mine ? "Mining enabled" : "Mining off"));
+    row.append(name);
+    if (repo.selected) row.append(node("span", "Selected", "badge succeeded"));
+    else if (admin()) row.append(button("Select", () => saveRepo(repo)));
+    if (admin()) row.append(
+      button("Edit", () => edit(repo)),
+      button("Remove", async () => {
+        if (!confirm("Remove " + repo.repo + " from the portal? History and in-flight jobs will remain.")) return;
+        await request("repos/" + repo.repo, "DELETE");
+        await connect();
+      }, "danger")
+    );
+    list.append(row);
+  }
+}
+
+const actions = {
+  collect: ["Collect", "Update pull request history for the selected repository."],
+  backfill: ["Backfill", "Scan the entire configured history window."],
+  mine: ["Mine rules", "Generate proposed rules from reviews using the configured AI model."],
+  "retry-mine": ["Retry mining", "Retry failed mining work."],
+  init: ["Initialize schema", "Set up the shared pgvector schema."],
+  index: ["Index", "Generate embeddings and update the vector index."],
+  "retry-index": ["Retry indexing", "Retry failed indexing work."],
+};
+for (const [key, [label]] of Object.entries(actions)) action.add(new Option(label, key));
+
+function readiness() {
+  const repo = repos.find(item => item.repo === target.value);
+  const missing = settings.missing[action.value];
+  const reason = !admin() ? "Only administrators can start runs." :
+    !repo ? "Add a repository to start your first run." :
+    runs.some(run => run.status === "running") ? "Wait for the active run to finish." :
+    action.value.endsWith("mine") && !repo.mine ? "Enable mining in Repositories." :
+    missing.length ? "Check provider settings: " + missing.join(", ") : "";
+  $("#actionHint").textContent = actions[action.value][1];
+  $("#blocked").textContent = reason;
+  $("#start").disabled = !!reason;
+}
+target.onchange = action.onchange = readiness;
+$("#start").onclick = () => perform(async () => {
+  const run = await request("runs", "POST", {repo: target.value, action: action.value});
+  runs.unshift(run);
+  renderRuns();
+  location.hash = "runs";
+});
+
+const date = seconds => new Date(seconds * 1000).toLocaleString();
+function runRow(run) {
+  const details = node("details", "");
+  const summary = node("summary", "", "row");
+  summary.append(node("strong", "#" + run.id + " · " + actions[run.action][0]),
+    node("span", run.repo, "name"), node("time", date(run.started)),
+    node("span", run.status, "badge " + run.status));
+  details.append(summary, node("p", run.message || "Waiting for the worker."),
+    node("small", "Started " + date(run.started) + (run.finished ? " · Finished " + date(run.finished) : "")));
+  return details;
+}
+
+function renderRuns() {
+  clearTimeout(refreshTimer);
+  const active = runs.filter(run => run.status === "running").length;
+  $("#active").textContent = active;
+  $("#completed").textContent = runs.length ? runs.filter(run => run.status === "succeeded").length +
+    " succeeded in last " + runs.length : "No runs yet";
+  for (const [el, rows] of [[$("#recent"), runs.slice(0, 5)], [$("#history"), runs]]) {
+    const expanded = [...el.querySelectorAll("details[open]")].map(item => item.dataset.id);
+    el.replaceChildren(...rows.map(run => {
+      const row = runRow(run);
+      row.dataset.id = run.id;
+      row.open = expanded.includes(row.dataset.id);
+      return row;
+    }));
+    if (!rows.length) el.append(node("p", "Run details will appear here after your first job.", "empty"));
+  }
+  readiness();
+  if (active) refreshTimer = setTimeout(refreshRuns, 4000);
+}
+
+async function refreshRuns() {
+  const owner = session;
+  try {
+    const latest = await request("runs");
+    if (session !== owner) return;
+    runs = latest;
+    renderRuns();
+    if (!runs.some(run => run.status === "running")) await showCost();
+  } catch (error) {
+    message(error.message + " Use Refresh to resume updates.");
+  }
+}
+
+review.onchange = () => perform(showRules);
+async function showRules() {
+  const version = ++reviewVersion;
+  const container = $("#candidate");
+  if (!review.value) {
+    container.textContent = "Configure a repository to review rules.";
+    return;
+  }
+  const path = "repos/" + review.value + "/rules";
+  container.textContent = "Loading rules…";
+  let doc;
+  try {
+    doc = await request(path);
+  } catch (error) {
+    container.textContent = "Rules unavailable. Refresh to try again.";
+    throw error;
+  }
+  if (version !== reviewVersion) return;
+  if (!doc.rules) {
+    container.textContent = "No verified candidate. Enable mining and run Mine rules to generate one.";
+    return;
+  }
+  container.replaceChildren(node("h2", doc.approved ? "Approved rules" : "Pending review"),
+    node("small", "Generated " + doc.generated_at + " · Hash " + doc.rules_hash));
+  for (const rule of doc.rules) {
+    const item = node("div", "", "item");
+    item.append(node("strong", rule.id + " · " + rule.category), node("p", rule.rule),
+      node("small", "Confidence " + rule.confidence + " · Support " + rule.support),
+      node("small", "Evidence: " + rule.evidence_prs.map(n => "#" + n).join(", ")));
+    container.append(item);
+  }
+  if (!doc.approved && admin()) container.append(button("Approve rules", async () => {
+    if (!confirm("Approve all reviewed rules for " + doc.repo + "?")) return;
+    await request(path + "/approve", "POST", {rules_hash: doc.rules_hash});
+    await showRules();
+  }, "primary"));
+}
+
+const fieldNames = {
+  GITHUB_APP_ID: "App ID", GITHUB_INSTALLATION_ID: "Installation ID", SINCE_MONTHS: "History window (months)",
+  AI_PROVIDER: "AI provider", AI_MODEL: "Model", AI_BUDGET_USD: "AI budget (USD)",
+  AI_INPUT_USD_PER_MILLION: "Input (USD per million tokens)",
+  AI_OUTPUT_USD_PER_MILLION: "Output (USD per million tokens)",
+  EMBEDDING_PROVIDER: "Embedding provider", EMBEDDING_MODEL: "Embedding model",
+  EMBEDDING_DIMENSIONS: "Dimensions", EMBEDDING_BUDGET_USD: "Embedding budget (USD)",
+  EMBEDDING_INPUT_USD_PER_MILLION: "Input (USD per million tokens)", VECTOR_PROVIDER: "Vector store",
+};
+
+function renderSettings() {
+  const {values, choices, secrets, storage, ingestion} = settings;
+  const env = $("#environment");
+  env.replaceChildren();
+  for (const [key, value] of Object.entries({Storage: storage, Ingestion: ingestion, ...secrets})) {
+    const row = node("div", "", "row");
+    row.append(node("code", key), node("span", typeof value === "boolean" ? value ? "Present" : "Unset" : value));
+    env.append(row);
+  }
+  const groups = $("#groups");
+  groups.replaceChildren();
+  for (const [title, prefixes] of [["GitHub", ["GITHUB", "SINCE"]], ["Rule mining", ["AI"]],
+    ["Embeddings & vector store", ["EMBEDDING", "VECTOR"]]]) {
+    const card = node("article", "");
+    const grid = node("div", "", "grid");
+    card.append(node("h2", title), grid);
+    groups.append(card);
+    for (const key of new Set([...Object.keys(fieldNames), ...Object.keys(values)])) {
+      if (!(key in values)) continue;
+      const value = values[key];
+      if (!prefixes.includes(key.split("_")[0])) continue;
+      const label = node("label", fieldNames[key] || key);
+      const field = document.createElement(choices[key] ? "select" : "input");
+      if (choices[key]) {
+        for (const option of new Set([...choices[key], value])) field.add(new Option(option, option));
+      }
+      field.name = key;
+      field.value = value;
+      field.disabled = !admin();
+      label.append(field, node("small", key));
+      grid.append(label);
+    }
+  }
+  $("#options button").hidden = !admin();
+}
+
+$("#options").onsubmit = event => {
+  event.preventDefault();
+  const updates = Object.fromEntries([...new FormData(event.target)].filter(([key, value]) => settings.values[key] !== value));
+  perform(async () => {
+    settings = await request("settings", "PUT", updates);
+    renderSettings();
+    readiness();
+    $("#notice").textContent = "Settings saved for future jobs.";
+    window.scrollTo(0, 0);
+  });
+};
+
+perform(() => connect());

@@ -258,3 +258,25 @@ def test_operator_settings_checked_before_dispatch(state, monkeypatch, mocker):
         monkeypatch.setenv("KB_DATA_SOURCE_ID", "source")
         monkeypatch.setenv("SPEND_LIMIT_USD", "0.5")
         assert client.get("/api/settings").json()["missing"]["collect"] == []
+
+
+def test_console(state):
+    with TestClient(create_app()) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "default-src 'self'" in page.text
+        assert 'src="/console.js"' in page.text
+        assert 'href="/console.css"' in page.text
+        assert client.get("/console.css").headers["content-type"].startswith("text/css")
+        assert "[hidden] { display: none !important; }" in client.get("/console.css").text
+        script = client.get("/console.js")
+        assert script.status_code == 200
+        assert "javascript" in script.headers["content-type"]
+        for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "localStorage"):
+            assert unsafe not in script.text
+        assert "X-CSRF-Token" in script.text
+        assert "textContent" in script.text
+        assert client.get("/api/session").json()["bootstrap"]
+        assert client.get("/api/repos").status_code == 401
+        for private in ("api.py", "bootstrap.secret", "portal.db"):
+            assert client.get("/" + private).status_code == 404

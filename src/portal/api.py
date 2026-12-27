@@ -2,11 +2,13 @@ import json
 import math
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from collector.repo_config import parse_repo
 from core.history import History
@@ -193,6 +195,7 @@ def create_app(runner=None):
                             amounts.append(cost)
         return {"estimated_usd": sum(amounts) if amounts else None}
 
+    app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True))
     return app
 
 
