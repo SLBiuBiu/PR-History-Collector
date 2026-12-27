@@ -1,0 +1,1146 @@
+import logging
+from unittest.mock import MagicMock
+
+import pytest
+
+from collector.collector import parse_year, run, should_keep
+from collector.github_client import DiffUnavailable, GitHubGraphQLError
+from collector.redact import redact
+from collector.spend_guard import SpendGuard, SpendGuardNotSeeded
+
+
+def _node(number, updated="2026-01-01T00:00:00Z", body="b"):
+    return {
+        "number": number,
+        "title": "t",
+        "body": body,
+        "state": "MERGED",
+        "mergedAt": "2026-01-01T00:00:00Z",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": updated,
+        "author": {"login": "a"},
+        "labels": {"nodes": []},
+        "files": {"nodes": []},
+        "commits": {"nodes": []},
+        "reviewThreads": {"nodes": []},
+        "reviews": {"nodes": []},
+        "reviewRequests": {"nodes": []},
+        "closingIssuesReferences": {"nodes": []},
+        "latestStatus": {"nodes": []},
+    }
+
+
+BIG_BODY = "x" * 10_000
+
+
+def _bad_node(number, updated="2026-01-01T00:00:00Z"):
+
+    return {k: v for k, v in _node(number, updated=updated).items() if k != "reviews"}
+
+
+class Conflict(Exception):
+    pass
+
+
+class Validation(Exception):
+    pass
+
+
+class FakeSpendState:
+    def __init__(self, stored=0, fail=False, read_error=None):
+        self.stored = stored
+        self.fail = fail
+        self.read_error = read_error
+        self.written: list[int] = []
+
+    def read_pending_tokens(self):
+        if self.read_error is not None:
+            raise self.read_error
+        return self.stored
+
+    def write_pending_tokens(self, tokens):
+        if self.fail:
+            raise OSError("s3 unavailable")
+        self.written.append(tokens)
+
+
+class FakeCW:
+    def __init__(self, fail=False):
+        self.metrics: dict[str, tuple[float, str]] = {}
+        self.fail = fail
+
+    def put_metric_data(self, Namespace, MetricData):
+        if self.fail:
+            raise RuntimeError("cloudwatch down")
+        assert Namespace == "PRCollector"
+        for m in MetricData:
+            self.metrics[m["MetricName"]] = (m["Value"], m["Unit"])
+
+
+class FakeAgent:
+    class exceptions:
+        ConflictException = Conflict
+
+    def __init__(self, error=None):
+        self.error = error
+        self.calls: list[tuple[str, str]] = []
+
+    def start_ingestion_job(self, knowledgeBaseId, dataSourceId):
+        self.calls.append((knowledgeBaseId, dataSourceId))
+        if self.error is not None:
+            raise self.error
+        return {"ingestionJob": {"ingestionJobId": "job-9"}}
+
+
+class FakeGH:
+    def __init__(self, pages_by_repo, diff_errors=(), diff_text="diff", patch_texts=None):
+        self.pages_by_repo = pages_by_repo
+        self.diff_errors = set(diff_errors)
+
+        self.patch_texts = patch_texts or {}
+        self.patch_calls: list[int] = []
+        self.diff_text = diff_text
+        self.cursors_seen: list[tuple[str, str, str | None]] = []
+        self.pages_consumed = 0
+
+    def iter_pr_pages(self, owner, repo, cursor):
+        self.cursors_seen.append((owner, repo, cursor))
+        return self._pages(self.pages_by_repo[f"{owner}/{repo}"])
+
+    def _pages(self, value):
+        if isinstance(value, Exception):
+            raise value
+        for page in value:
+            if isinstance(page, Exception):
+                raise page
+            self.pages_consumed += 1
+            yield page
+
+    def get_diff(self, owner, repo, number):
+        if number in self.diff_errors:
+            raise DiffUnavailable("406")
+        return self.diff_text
+
+    def get_pull_files_patch(self, owner, repo, number):
+        self.patch_calls.append(number)
+        if number not in self.patch_texts:
+            raise DiffUnavailable("no patches")
+        return self.patch_texts[number]
+
+
+def _cfg(repos, full_backfill=False, since_months=12):
+    cfg = MagicMock()
+    cfg.repos = repos
+    cfg.since_months = since_months
+    cfg.full_backfill = full_backfill
+    cfg.kb_id = "kb-123"
+    cfg.kb_data_source_id = "ds-123"
+    return cfg
+
+
+def _storage(ckpt=None):
+    storage = MagicMock()
+    storage.read_checkpoint.return_value = ckpt or {"resume_cursor": None, "watermark": None}
+    return storage
+
+
+def _page(nodes, has_next=False, end="C1"):
+    return {"pageInfo": {"hasNextPage": has_next, "endCursor": end}, "nodes": nodes}
+
+
+def _written(storage):
+    return {c.args[3]: c.args[4] for c in storage.write_record.call_args_list}
+
+
+def _checkpoint_fails_for(repo_name):
+    def write(org, repo, resume_cursor, watermark):
+        if repo == repo_name:
+            raise OSError("s3 unavailable")
+
+    return write
+
+
+def _record_failed_for(number):
+    def write(org, repo, year, pr_number, record):
+        if pr_number == number:
+            raise OSError("s3 put failed")
+
+    return write
+
+
+def _widgets_checkpoints(storage):
+
+    return [c.args[2:] for c in storage.write_checkpoint.call_args_list if c.args[:2] == ("example", "widgets")]
+
+
+def _pr_error_lines(caplog, pr):
+    return [
+        r
+        for r in caplog.records
+        if r.levelno == logging.ERROR and f"pr_failed repo=example/widgets pr={pr} " in r.getMessage()
+    ]
+
+
+def test_parse_year_prefers_merged():
+    assert parse_year("2026-01-02T00:00:00Z", "2025-01-01T00:00:00Z") == 2026
+    assert parse_year(None, "2025-01-01T00:00:00Z") == 2025
+    assert parse_year(None, None) == 0
+
+
+def test_should_keep_window_and_backfill():
+    merged = {"state": "MERGED", "mergedAt": "2026-01-01T00:00:00Z"}
+    old = {"state": "MERGED", "mergedAt": "2020-01-01T00:00:00Z"}
+    open_pr = {"state": "OPEN", "mergedAt": None}
+    assert should_keep(merged, "2025-06-20T00:00:00Z", False) is True
+    assert should_keep(old, "2025-06-20T00:00:00Z", False) is False
+    assert should_keep(old, "2025-06-20T00:00:00Z", True) is True
+    assert should_keep(open_pr, "2025-06-20T00:00:00Z", False) is False
+
+
+def test_run_collects_and_triggers_ingestion():
+    cfg = MagicMock()
+    cfg.repos = ["example/widgets"]
+    cfg.since_months = 12
+    cfg.full_backfill = False
+    cfg.kb_id = "kb-123"
+    cfg.kb_data_source_id = "ds-123"
+
+    gh = MagicMock()
+    gh.iter_pr_pages.return_value = iter(
+        [
+            {
+                "pageInfo": {"hasNextPage": False, "endCursor": "C1"},
+                "nodes": [_node(7)],
+            }
+        ]
+    )
+    gh.get_diff.return_value = "diff"
+    storage = MagicMock()
+    storage.read_checkpoint.return_value = {"resume_cursor": None, "watermark": None}
+    guard = SpendGuard(limit_usd=1000.0)
+    cw = MagicMock()
+    agent = MagicMock()
+    agent.start_ingestion_job.return_value = {"ingestionJob": {"ingestionJobId": "job-9"}}
+
+    summary = run(
+        cfg, gh, storage, guard, cw, agent, redact, now_iso="2026-06-20T00:00:00Z", spend_state=FakeSpendState()
+    )
+    assert summary["collected"] == 1
+    assert summary["halted"] is False
+    assert summary["ingestion_job_id"] == "job-9"
+    storage.write_record.assert_called_once()
+
+    storage.write_checkpoint.assert_called_with("example", "widgets", None, "2026-01-01T00:00:00Z")
+
+
+def test_run_incremental_stops_at_watermark():
+    cfg = MagicMock()
+    cfg.repos = ["example/widgets"]
+    cfg.since_months = 12
+    cfg.full_backfill = False
+    cfg.kb_id = "kb-123"
+    cfg.kb_data_source_id = "ds-123"
+
+    gh = MagicMock()
+
+    new = _node(9, updated="2026-06-19T00:00:00Z")
+    old = _node(5, updated="2026-05-01T00:00:00Z")
+    gh.iter_pr_pages.return_value = iter(
+        [
+            {
+                "pageInfo": {"hasNextPage": True, "endCursor": "C1"},
+                "nodes": [new, old],
+            }
+        ]
+    )
+    gh.get_diff.return_value = "diff"
+    storage = MagicMock()
+    storage.read_checkpoint.return_value = {"resume_cursor": None, "watermark": "2026-06-01T00:00:00Z"}
+    guard = SpendGuard(limit_usd=1000.0)
+    cw = MagicMock()
+    agent = MagicMock()
+    agent.start_ingestion_job.return_value = {"ingestionJob": {"ingestionJobId": "job-9"}}
+
+    summary = run(
+        cfg, gh, storage, guard, cw, agent, redact, now_iso="2026-06-20T00:00:00Z", spend_state=FakeSpendState()
+    )
+
+    assert summary["collected"] == 1
+    storage.write_record.assert_called_once()
+
+    storage.write_checkpoint.assert_called_with("example", "widgets", None, "2026-06-19T00:00:00Z")
+
+
+def test_run_halts_on_spend_limit():
+    cfg = MagicMock()
+    cfg.repos = ["example/widgets"]
+    cfg.since_months = 12
+    cfg.full_backfill = True
+    cfg.kb_id = "kb-123"
+    cfg.kb_data_source_id = "ds-123"
+
+    big_body = "x" * 10_000
+    gh = MagicMock()
+    gh.iter_pr_pages.return_value = iter(
+        [
+            {
+                "pageInfo": {"hasNextPage": False, "endCursor": "C1"},
+                "nodes": [_node(n, body=big_body) for n in range(50)],
+            }
+        ]
+    )
+    gh.get_diff.return_value = "diff"
+    storage = MagicMock()
+    storage.read_checkpoint.return_value = {"resume_cursor": None, "watermark": None}
+    guard = SpendGuard(limit_usd=0.01)
+    cw = MagicMock()
+    agent = MagicMock()
+    agent.start_ingestion_job.return_value = {"ingestionJob": {"ingestionJobId": "job-x"}}
+
+    summary = run(
+        cfg, gh, storage, guard, cw, agent, redact, now_iso="2026-06-20T00:00:00Z", spend_state=FakeSpendState()
+    )
+    assert summary["halted"] is True
+    assert summary["ingestion_job_id"] is None
+    agent.start_ingestion_job.assert_not_called()
+    cw.put_metric_data.assert_called()
+
+
+def test_run_diff_unavailable_pr_is_still_written():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7), _node(8)])]}, diff_errors={8})
+    storage = _storage()
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["collected"] == 2
+    assert summary["diff_unavailable"] == 1
+    record = _written(storage)[8]
+    assert record["diff_unavailable"] is True
+    assert record["diff"] == ""
+    assert cw.metrics["PRsDiffUnavailable"] == (1.0, "Count")
+    assert cw.metrics["RunFailed"] == (0.0, "Count")
+
+
+def _run_simple(gh, storage, cw):
+    return run(
+        _cfg(["example/widgets"]),
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+
+def test_run_diff_406_falls_back_to_file_patches(caplog):
+    gh = FakeGH(
+        {"example/widgets": [_page([_node(7), _node(8)])]},
+        diff_errors={8},
+        patch_texts={8: "diff --git a/x b/x\n+fallback"},
+    )
+    storage = _storage()
+    cw = FakeCW()
+    with caplog.at_level("INFO"):
+        summary = _run_simple(gh, storage, cw)
+    record = _written(storage)[8]
+    assert record["diff_unavailable"] is False
+    assert "+fallback" in record["diff"]
+    assert gh.patch_calls == [8]
+    assert summary["diff_unavailable"] == 0
+    assert summary["diff_from_files_fallback"] == 1
+    assert cw.metrics["PRsDiffUnavailable"] == (0.0, "Count")
+    assert cw.metrics["PRsDiffFromFilesFallback"] == (1.0, "Count")
+    assert "diff_from_files_fallback" in caplog.text
+
+
+def test_run_fallback_failure_keeps_diff_unavailable():
+    gh = FakeGH(
+        {"example/widgets": [_page([_node(7), _node(8)])]},
+        diff_errors={7, 8},
+        patch_texts={7: "diff --git a/x b/x\n+p"},
+    )
+    storage = _storage()
+    cw = FakeCW()
+    summary = _run_simple(gh, storage, cw)
+    assert _written(storage)[8]["diff_unavailable"] is True
+    assert _written(storage)[8]["diff"] == ""
+    assert _written(storage)[7]["diff_unavailable"] is False
+    assert summary["diff_unavailable"] == 1
+    assert summary["diff_from_files_fallback"] == 1
+    assert cw.metrics["PRsDiffUnavailable"] == (1.0, "Count")
+
+
+def test_run_failing_repo_does_not_block_next_repo(caplog):
+    cfg = _cfg(["example/widgets", "example/api"])
+    gh = FakeGH({"example/widgets": GitHubGraphQLError("GraphQL errors: boom"), "example/api": [_page([_node(7)])]})
+    storage = _storage()
+    cw = FakeCW()
+    agent = FakeAgent()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        agent,
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["repos_failed"] == 1
+    assert summary["collected"] == 1
+    assert summary["run_failed"] is True
+    assert all(c.args[:2] != ("example", "widgets") for c in storage.write_checkpoint.call_args_list)
+    assert summary["ingestion_job_id"] == "job-9"
+    assert cw.metrics["ReposFailed"] == (1.0, "Count")
+    assert cw.metrics["RunFailed"] == (1.0, "Count")
+    assert "repo_failed repo=example/widgets" in caplog.text
+
+
+def test_run_resumes_from_stored_cursor():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": []})
+    storage = _storage({"resume_cursor": "C0", "watermark": None})
+
+    run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert gh.cursors_seen == [("example", "widgets", "C0")]
+
+
+def test_run_first_incremental_run_stops_at_since_window():
+    cfg = _cfg(["example/widgets"], full_backfill=False, since_months=12)
+    gh = FakeGH(
+        {
+            "example/widgets": [
+                _page(
+                    [_node(9, updated="2026-01-01T00:00:00Z"), _node(5, updated="2020-01-01T00:00:00Z")], has_next=True
+                ),
+                _page([_node(4)]),
+            ]
+        }
+    )
+    storage = _storage()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["collected"] == 1
+    assert gh.pages_consumed == 1
+    storage.write_checkpoint.assert_called_with("example", "widgets", None, "2026-01-01T00:00:00Z")
+
+
+def test_run_halt_in_first_repo_stops_all_repos():
+    cfg = _cfg(["example/widgets", "example/api"])
+    gh = FakeGH(
+        {
+            "example/widgets": [_page([_node(1, body=BIG_BODY), _node(2, body=BIG_BODY)])],
+            "example/api": [_page([_node(7)])],
+        }
+    )
+    storage = _storage()
+    guard = SpendGuard(limit_usd=0.0001)
+    spend_state = FakeSpendState()
+    cw = FakeCW()
+    agent = FakeAgent()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        guard,
+        cw,
+        agent,
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["halted"] is True
+    assert gh.cursors_seen == [("example", "widgets", None)]
+    assert summary["repos_failed"] == 0
+    assert summary["run_failed"] is False
+    assert cw.metrics["SpendHalt"] == (1.0, "Count")
+    assert cw.metrics["IngestionSkipped"] == (0.0, "Count")
+    assert spend_state.written == [guard.tokens]
+    assert guard.tokens > 0
+    assert set(_written(storage)) == {1}
+    storage.write_checkpoint.assert_not_called()
+    assert agent.calls == []
+
+
+def test_run_seeded_backlog_over_limit_halts_before_collecting():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=0.10, initial_tokens=1_000_000)
+    spend_state = FakeSpendState(stored=1_000_000)
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        guard,
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["halted"] is True
+    assert gh.cursors_seen == []
+    assert spend_state.written == [1_000_000]
+    assert cw.metrics["RunFailed"] == (0.0, "Count")
+
+
+def test_run_success_resets_backlog_and_emits_all_metrics():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    spend_state = FakeSpendState()
+    cw = FakeCW()
+
+    run(
+        cfg,
+        gh,
+        _storage(),
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert spend_state.written == [0]
+    assert set(cw.metrics) == {
+        "PRsCollected",
+        "PRsDiffUnavailable",
+        "PRsDiffFromFilesFallback",
+        "ReposFailed",
+        "RunFailed",
+        "SpendHalt",
+        "IngestionSkipped",
+        "EmbeddingSpendUSD",
+    }
+    assert cw.metrics["EmbeddingSpendUSD"][1] == "None"
+
+
+def test_run_ingestion_conflict_keeps_backlog():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=1000.0)
+    spend_state = FakeSpendState()
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        guard,
+        cw,
+        FakeAgent(Conflict()),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["ingestion_skipped"] is True
+    assert summary["run_failed"] is False
+    assert cw.metrics["IngestionSkipped"] == (1.0, "Count")
+    assert spend_state.written == [guard.tokens]
+    assert guard.tokens > 0
+
+
+def test_run_unhandled_error_still_emits_metrics_and_keeps_backlog():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=1000.0)
+    spend_state = FakeSpendState()
+    cw = FakeCW()
+
+    with pytest.raises(Validation):
+        run(
+            cfg,
+            gh,
+            _storage(),
+            guard,
+            cw,
+            FakeAgent(Validation()),
+            redact,
+            now_iso="2026-06-20T00:00:00Z",
+            spend_state=spend_state,
+        )
+
+    assert cw.metrics["RunFailed"] == (1.0, "Count")
+    assert cw.metrics["PRsCollected"] == (1.0, "Count")
+    assert spend_state.written == [guard.tokens]
+
+
+def test_run_unhandled_error_is_not_counted_as_ingestion_skipped():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    cw = FakeCW()
+
+    with pytest.raises(Validation):
+        run(
+            cfg,
+            gh,
+            _storage(),
+            SpendGuard(limit_usd=1000.0),
+            cw,
+            FakeAgent(Validation()),
+            redact,
+            now_iso="2026-06-20T00:00:00Z",
+            spend_state=FakeSpendState(),
+        )
+
+    assert cw.metrics["IngestionSkipped"] == (0.0, "Count")
+
+
+def test_run_metric_failure_does_not_mask_result(caplog):
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(fail=True),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["run_failed"] is False
+    assert "metrics_emit_failed" in caplog.text
+
+
+def test_run_spend_state_write_failure_counts_as_run_failure(caplog):
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(fail=True),
+    )
+
+    assert summary["run_failed"] is True
+    assert cw.metrics["RunFailed"] == (1.0, "Count")
+    assert "spend_state_write_failed" in caplog.text
+
+
+def test_run_logs_repo_start_and_done(caplog):
+    caplog.set_level(logging.INFO, logger="collector.collector")
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+
+    run(
+        cfg,
+        gh,
+        _storage(),
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert "repo_start repo=example/widgets" in caplog.text
+    assert "repo_done repo=example/widgets collected=1 pages=1" in caplog.text
+
+
+def test_run_unseeded_guard_with_stored_backlog_fails_before_collecting():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    spend_state = FakeSpendState(stored=1_000_000)
+    cw = FakeCW()
+
+    with pytest.raises(SpendGuardNotSeeded):
+        run(
+            cfg,
+            gh,
+            _storage(),
+            SpendGuard(limit_usd=1000.0),
+            cw,
+            FakeAgent(),
+            redact,
+            now_iso="2026-06-20T00:00:00Z",
+            spend_state=spend_state,
+        )
+
+    assert gh.cursors_seen == []
+    assert spend_state.written == []
+    assert cw.metrics["RunFailed"] == (1.0, "Count")
+
+
+def test_run_seeded_halt_saves_stored_plus_this_run():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(1, body=BIG_BODY)])]})
+    guard = SpendGuard(limit_usd=0.00012, initial_tokens=1000)
+    spend_state = FakeSpendState(stored=1000)
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        guard,
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["halted"] is True
+    assert spend_state.written == [guard.tokens]
+    assert guard.tokens > 1000
+
+
+def test_run_seeded_conflict_keeps_stored_plus_this_run():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=1000.0, initial_tokens=500_000)
+    spend_state = FakeSpendState(stored=500_000)
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        guard,
+        FakeCW(),
+        FakeAgent(Conflict()),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["ingestion_skipped"] is True
+    assert spend_state.written == [guard.tokens]
+    assert guard.tokens > 500_000
+
+
+def test_run_seeded_success_resets_backlog_only_after_a_started_job():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=1000.0, initial_tokens=500_000)
+    spend_state = FakeSpendState(stored=500_000)
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        guard,
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=spend_state,
+    )
+
+    assert summary["ingestion_job_id"] == "job-9"
+    assert spend_state.written == [0]
+
+
+def test_run_seeded_validation_error_keeps_stored_plus_this_run():
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    guard = SpendGuard(limit_usd=1000.0, initial_tokens=500_000)
+    spend_state = FakeSpendState(stored=500_000)
+
+    with pytest.raises(Validation):
+        run(
+            cfg,
+            gh,
+            _storage(),
+            guard,
+            FakeCW(),
+            FakeAgent(Validation()),
+            redact,
+            now_iso="2026-06-20T00:00:00Z",
+            spend_state=spend_state,
+        )
+
+    assert spend_state.written == [guard.tokens]
+    assert guard.tokens > 500_000
+
+
+@pytest.mark.parametrize("error", [OSError("s3 down"), ValueError("corrupt spend state")])
+def test_run_unreadable_spend_state_fails_without_writing(error):
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    spend_state = FakeSpendState(read_error=error)
+    cw = FakeCW()
+
+    with pytest.raises(type(error)):
+        run(
+            cfg,
+            gh,
+            _storage(),
+            SpendGuard(limit_usd=1000.0),
+            cw,
+            FakeAgent(),
+            redact,
+            now_iso="2026-06-20T00:00:00Z",
+            spend_state=spend_state,
+        )
+
+    assert gh.cursors_seen == []
+    assert spend_state.written == []
+    assert cw.metrics["RunFailed"] == (1.0, "Count")
+
+
+def test_run_malformed_pr_is_skipped_and_repo_keeps_collecting(caplog):
+    cfg = _cfg(["example/widgets", "example/api"])
+    gh = FakeGH(
+        {
+            "example/widgets": [_page([_node(7), _bad_node(6), _node(5)], has_next=True), _page([_node(4)])],
+            "example/api": [_page([_node(3)])],
+        }
+    )
+    storage = _storage()
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert set(_written(storage)) == {7, 5, 4, 3}
+    assert summary["repos_failed"] == 1
+    assert cw.metrics["ReposFailed"] == (1.0, "Count")
+    assert len(_pr_error_lines(caplog, 6)) == 1
+
+    assert _widgets_checkpoints(storage) == [(None, "2026-01-01T00:00:00Z")]
+    storage.write_checkpoint.assert_any_call("example", "api", None, "2026-01-01T00:00:00Z")
+    assert summary["ingestion_job_id"] == "job-9"
+
+
+def test_run_second_malformed_pr_counts_repo_failure_once(caplog):
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_bad_node(6), _bad_node(5), _node(4)])]})
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        _storage(),
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["repos_failed"] == 1
+    assert cw.metrics["ReposFailed"] == (1.0, "Count")
+    assert len(_pr_error_lines(caplog, 6)) == 1
+    assert len(_pr_error_lines(caplog, 5)) == 1
+
+
+def test_run_write_record_failure_skips_only_that_pr(caplog):
+    cfg = _cfg(["example/widgets"])
+    gh = FakeGH({"example/widgets": [_page([_node(8), _node(7), _node(6)])]})
+    storage = _storage()
+    storage.write_record.side_effect = _record_failed_for(7)
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["collected"] == 2
+    assert summary["repos_failed"] == 1
+    assert len(_pr_error_lines(caplog, 7)) == 1
+    assert _widgets_checkpoints(storage) == [(None, "2026-01-01T00:00:00Z")]
+
+
+def test_run_checkpoint_write_failure_fails_repo_and_run_continues(caplog):
+    cfg = _cfg(["example/widgets", "example/api"])
+    gh = FakeGH({"example/widgets": [_page([_node(7)])], "example/api": [_page([_node(3)])]})
+    storage = _storage()
+    storage.write_checkpoint.side_effect = _checkpoint_fails_for("widgets")
+    cw = FakeCW()
+
+    summary = run(
+        cfg,
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        cw,
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+    assert summary["repos_failed"] == 1
+    assert summary["collected"] == 2
+    assert summary["ingestion_job_id"] == "job-9"
+    assert summary["run_failed"] is True
+    assert "repo_failed repo=example/widgets" in caplog.text
+    storage.write_checkpoint.assert_any_call("example", "api", None, "2026-01-01T00:00:00Z")
+
+
+def _ts(day):
+    return f"2026-06-{day:02d}T00:00:00Z"
+
+
+class PagedGH:
+    """GitHub-like walk over one night's PRs: newest first, `page_size` per page, endCursor = last updatedAt."""
+
+    def __init__(self, nodes, page_size=2):
+        self.nodes = sorted(nodes, key=lambda n: n["updatedAt"], reverse=True)
+        self.page_size = page_size
+
+        self.requested: list[int] = []
+
+    def iter_pr_pages(self, owner, repo, cursor):
+        rest = [n for n in self.nodes if cursor is None or n["updatedAt"] < cursor]
+        return self._pages(rest)
+
+    def _pages(self, rest):
+        for start in range(0, len(rest), self.page_size):
+            chunk = rest[start : start + self.page_size]
+            has_next = start + self.page_size < len(rest)
+            yield {"pageInfo": {"hasNextPage": has_next, "endCursor": chunk[-1]["updatedAt"]}, "nodes": chunk}
+
+    def get_diff(self, owner, repo, number):
+        self.requested.append(number)
+        return "diff"
+
+
+class FakeStorage:
+    """Dict-backed checkpoints and records, so one repo's state carries from night to night."""
+
+    def __init__(self):
+        self.checkpoints: dict[tuple[str, str], dict] = {}
+        self.checkpoint_writes: list[tuple] = []
+        self.records: dict[int, dict] = {}
+
+    def read_checkpoint(self, org, repo):
+        return dict(self.checkpoints.get((org, repo), {"resume_cursor": None, "watermark": None}))
+
+    def write_checkpoint(self, org, repo, resume_cursor, watermark):
+        self.checkpoint_writes.append((org, repo, resume_cursor, watermark))
+        self.checkpoints[(org, repo)] = {"resume_cursor": resume_cursor, "watermark": watermark}
+
+    def write_record(self, org, repo, year, number, record):
+        self.records[number] = record
+
+
+def _run_repo(gh, storage, full_backfill=False):
+    return run(
+        _cfg(["example/widgets"], full_backfill=full_backfill),
+        gh,
+        storage,
+        SpendGuard(limit_usd=1000.0),
+        FakeCW(),
+        FakeAgent(),
+        redact,
+        now_iso="2026-06-20T00:00:00Z",
+        spend_state=FakeSpendState(),
+    )
+
+
+def test_bad_pr_on_page_two_does_not_hide_new_prs_on_later_nights(caplog):
+    storage = FakeStorage()
+    night1 = [_node(9, _ts(9)), _node(8, _ts(8)), _bad_node(7, _ts(7)), _node(6, _ts(6)), _node(5, _ts(5))]
+
+    _run_repo(PagedGH(night1), storage)
+
+    assert set(storage.records) == {9, 8, 6, 5}
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+
+    caplog.clear()
+    night2 = night1 + [_node(10, _ts(10)), _node(11, _ts(11))]
+    summary = _run_repo(PagedGH(night2), storage)
+
+    assert {10, 11} <= set(storage.records)
+    assert summary["repos_failed"] == 1
+    assert len(_pr_error_lines(caplog, 7)) == 1
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+
+    caplog.clear()
+    night3 = night2 + [_node(12, _ts(12))]
+    summary = _run_repo(PagedGH(night3), storage)
+
+    assert 12 in storage.records
+    assert summary["repos_failed"] == 1
+    assert len(_pr_error_lines(caplog, 7)) == 1
+
+
+def test_bad_pr_on_page_one_is_retried_after_newer_prs_push_it_down(caplog):
+    storage = FakeStorage()
+
+    _run_repo(PagedGH([_bad_node(9, _ts(9)), _node(8, _ts(8)), _node(7, _ts(7))]), storage)
+
+    assert set(storage.records) == {8, 7}
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(9)}
+
+    caplog.clear()
+    summary = _run_repo(
+        PagedGH([_node(10, _ts(10)), _bad_node(9, _ts(9)), _node(8, _ts(8)), _node(7, _ts(7))]), storage
+    )
+
+    assert 10 in storage.records
+    assert summary["repos_failed"] == 1
+    assert len(_pr_error_lines(caplog, 9)) == 1
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(9)}
+
+    caplog.clear()
+    night3 = [_node(11, _ts(11)), _node(10, _ts(10)), _bad_node(9, _ts(9)), _node(8, _ts(8)), _node(7, _ts(7))]
+    summary = _run_repo(PagedGH(night3), storage)
+
+    assert 11 in storage.records
+    assert len(_pr_error_lines(caplog, 9)) == 1
+
+
+def test_two_bad_prs_set_the_watermark_to_the_older_one():
+    storage = FakeStorage()
+    nodes = [_bad_node(9, _ts(9)), _node(8, _ts(8)), _bad_node(7, _ts(7)), _node(6, _ts(6))]
+
+    summary = _run_repo(PagedGH(nodes), storage)
+
+    assert summary["repos_failed"] == 1
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+
+
+def test_two_bad_prs_with_an_older_stored_watermark_set_it_to_the_older_bad_pr():
+    storage = FakeStorage()
+    storage.checkpoints[("example", "widgets")] = {"resume_cursor": None, "watermark": _ts(5)}
+    nodes = [_bad_node(9, _ts(9)), _node(8, _ts(8)), _bad_node(7, _ts(7)), _node(6, _ts(6))]
+
+    summary = _run_repo(PagedGH(nodes), storage)
+
+    assert summary["repos_failed"] == 1
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+
+
+def test_incremental_walk_with_a_bad_pr_advances_the_watermark_to_it(caplog):
+
+    storage = FakeStorage()
+    storage.checkpoints[("example", "widgets")] = {"resume_cursor": None, "watermark": _ts(5)}
+    night1 = [_node(9, _ts(9)), _node(8, _ts(8)), _bad_node(7, _ts(7)), _node(6, _ts(6))]
+    gh1 = PagedGH(night1)
+
+    _run_repo(gh1, storage)
+
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+    assert sorted(gh1.requested) == [6, 7, 8, 9]
+
+    caplog.clear()
+    gh2 = PagedGH(night1 + [_node(11, _ts(11))])
+    summary = _run_repo(gh2, storage)
+
+    assert sorted(gh2.requested) == [7, 8, 9, 11]
+    assert summary["repos_failed"] == 1
+    assert len(_pr_error_lines(caplog, 7)) == 1
+    assert storage.checkpoints[("example", "widgets")] == {"resume_cursor": None, "watermark": _ts(7)}
+
+
+@pytest.mark.parametrize("old_watermark,expected", [(None, None), (_ts(5), _ts(5))])
+def test_bad_pr_without_updated_at_keeps_the_old_watermark(old_watermark, expected):
+    no_updated_at = _bad_node(7)
+    del no_updated_at["updatedAt"]
+    gh = FakeGH({"example/widgets": [_page([_node(8, _ts(8)), no_updated_at])]})
+    storage = _storage({"resume_cursor": None, "watermark": old_watermark})
+
+    summary = _run_repo(gh, storage)
+
+    assert summary["repos_failed"] == 1
+    assert _widgets_checkpoints(storage) == [(None, expected)]
+
+
+def test_bad_pr_then_page_fetch_failure_keeps_cursor_and_writes_no_final_checkpoint(caplog):
+    gh = FakeGH(
+        {
+            "example/widgets": [
+                _page([_node(10, _ts(10)), _node(9, _ts(9))], has_next=True, end=_ts(9)),
+                _page([_bad_node(8, _ts(8)), _node(7, _ts(7))], has_next=True, end=_ts(7)),
+                GitHubGraphQLError("GraphQL errors: boom"),
+            ]
+        }
+    )
+    storage = _storage()
+
+    summary = _run_repo(gh, storage)
+
+    assert summary["repos_failed"] == 1
+
+    assert _widgets_checkpoints(storage) == [(_ts(9), None)]
+    assert len(_pr_error_lines(caplog, 8)) == 1
+
+
+@pytest.mark.parametrize("old_watermark,expected", [(_ts(9), _ts(7)), (_ts(5), _ts(7))])
+def test_skipped_pr_watermark_is_the_oldest_skipped_updated_at(old_watermark, expected):
+
+    gh = FakeGH({"example/widgets": [_page([_bad_node(7, _ts(7)), _node(6, _ts(6))])]})
+    storage = _storage({"resume_cursor": None, "watermark": old_watermark})
+
+    summary = _run_repo(gh, storage, full_backfill=True)
+
+    assert summary["repos_failed"] == 1
+    assert _widgets_checkpoints(storage) == [(None, expected)]
