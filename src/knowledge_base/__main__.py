@@ -52,7 +52,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="pr-index")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--init", action="store_true", help="Initialize the pgvector database")
-    mode.add_argument("--retry", action="store_true", help="Resume incomplete repositories")
+    mode.add_argument("--retry", action="store_true", help="Resume incomplete indexing")
+    mode.add_argument("--status", action="store_true", help="Check Bedrock ingestion without submitting work")
     parser.add_argument("--repo", help="Default to all REPOS")
     args = parser.parse_args(argv)
     try:
@@ -60,7 +61,16 @@ def main(argv=None):
     except (RuntimeError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     if selected == "bedrock":
-        parser.exit(1, "Bedrock ingestion runs via pr-collector.\n")
+        from .managed import reconcile
+
+        if args.init or args.repo is not None:
+            parser.error("Bedrock reconciliation applies to the entire data source")
+        try:
+            return reconcile(args.retry)
+        except Exception:
+            parser.exit(1, "Bedrock reconciliation failed. Check REPOS, collector lock, AWS settings and budget.\n")
+    if args.status:
+        parser.error("--status requires Bedrock")
     try:
         history = History.from_env()
         repos = [history.require(args.repo)] if args.repo is not None else history.repos

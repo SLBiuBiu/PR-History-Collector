@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from providers.storage.s3 import S3Store
+
 SPEND_STATE_KEY = "_checkpoints/_spend_state.json"
 
 
@@ -19,6 +21,7 @@ class SpendState:
     def __init__(self, s3_client, bucket: str):
         self.s3 = s3_client
         self.bucket = bucket
+        self.store = S3Store(bucket, s3_client)
 
     def read_pending_tokens(self) -> int:
         try:

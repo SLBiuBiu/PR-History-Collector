@@ -52,7 +52,7 @@ class FakeAgent:
     def __init__(self):
         self.calls: list[tuple[str, str]] = []
 
-    def start_ingestion_job(self, knowledgeBaseId, dataSourceId):
+    def start_ingestion_job(self, knowledgeBaseId, dataSourceId, clientToken):
         self.calls.append((knowledgeBaseId, dataSourceId))
         return {"ingestionJob": {"ingestionJobId": "job-1"}}
 

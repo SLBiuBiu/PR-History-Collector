@@ -133,6 +133,7 @@ def _managed(cfg: Config | None) -> None:
     import httpx
 
     from .collector import NAMESPACE, run
+    from .ingestion import Ingestion
     from .redact import redact
     from .storage import Storage
 
@@ -197,6 +198,10 @@ def _managed(cfg: Config | None) -> None:
             return
         try:
             try:
+                job = Ingestion.load(spend_state.store, cfg.kb_id, cfg.kb_data_source_id, cfg.repos, collecting=True)
+                job.settle(spend_state)
+                seeded_tokens = spend_state.read_pending_tokens()
+                guard = SpendGuard(cfg.spend_limit_usd, initial_tokens=seeded_tokens)
                 summary = run(cfg, gh, storage, guard, cw, agent, redact, now_iso, spend_state=spend_state)
             except BaseException as exc:
                 recorder.finish(

@@ -251,6 +251,28 @@ Scope the data source to `kb/`. Bedrock manages embeddings and may charge
 for retrieval. Queries filter on both organization and repository. Each
 hit must match the collector's S3 document location and metadata.
 
+Managed ingestion synchronizes the **entire data source**. Dedicate one
+bucket and data source to the same set of repositories. Set `REPOS` to
+cover all repositories collected there. Bedrock cannot limit a sync to
+`--repo`. Allow `bedrock:GetIngestionJob` and `bedrock:StartIngestionJob`
+and read/write access to the collector checkpoints and lock.
+
+* `pr-index --status` (also plain `pr-index`) checks the saved job once
+  and records its outcome without starting a job. No GitHub credentials
+  are needed. A job that reports failed documents counts as failed.
+* `pr-index --retry` checks first, then starts a sync for failed or
+  stopped jobs or pending work within `SPEND_LIMIT_USD`. Retries may incur
+  charges. The guard includes the previous failed job estimate and new
+  writes. A running job or an unknown job status blocks a new dispatch.
+  If the original start response was lost, retry reuses the saved client
+  token. Check the status again later to confirm completion.
+
+Both commands take the collector lock. The collector records its request
+before dispatch and saves the job ID in `_checkpoints/_ingestion.json`
+before clearing the submitted tokens from `_checkpoints/_spend_state.json`.
+Later writes remain queued. Keep both objects across restarts. A failed
+or ambiguous submission needs explicit retry.
+
 #### Search in Python
 
 ```python

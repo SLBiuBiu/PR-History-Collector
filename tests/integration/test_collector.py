@@ -48,6 +48,8 @@ class Validation(Exception):
 
 class FakeSpendState:
     def __init__(self, stored=0, fail=False, read_error=None):
+        self.store = MagicMock()
+        self.store.read.return_value = None
         self.stored = stored
         self.fail = fail
         self.read_error = read_error
@@ -85,7 +87,7 @@ class FakeAgent:
         self.error = error
         self.calls: list[tuple[str, str]] = []
 
-    def start_ingestion_job(self, knowledgeBaseId, dataSourceId):
+    def start_ingestion_job(self, knowledgeBaseId, dataSourceId, clientToken):
         self.calls.append((knowledgeBaseId, dataSourceId))
         if self.error is not None:
             raise self.error
@@ -547,7 +549,7 @@ def test_run_success_resets_backlog_and_emits_all_metrics():
         spend_state=spend_state,
     )
 
-    assert spend_state.written == [0]
+    assert len(spend_state.written) == 2 and spend_state.written[0] > 0 and spend_state.written[1] == 0
     assert set(cw.metrics) == {
         "PRsCollected",
         "PRsDiffUnavailable",
@@ -785,7 +787,7 @@ def test_run_seeded_success_resets_backlog_only_after_a_started_job():
     )
 
     assert summary["ingestion_job_id"] == "job-9"
-    assert spend_state.written == [0]
+    assert spend_state.written == [guard.tokens, 0]
 
 
 def test_run_seeded_validation_error_keeps_stored_plus_this_run():

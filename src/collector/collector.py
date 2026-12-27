@@ -12,7 +12,8 @@ from .records import build_record, estimate_embedding_tokens
 from .storage import Storage
 from .spend_guard import SpendGuard, SpendGuardNotSeeded, SpendLimitExceeded
 from .github_client import DiffUnavailable
-from . import metrics, bedrock
+from . import metrics
+from .ingestion import Ingestion
 
 NAMESPACE = "PRCollector"
 log = logging.getLogger(__name__)
@@ -198,7 +199,6 @@ def run(
     attempted = False
     job_id = None
     completed = False
-    backlog_verified = False
     state_write_failed = False
 
     try:
@@ -207,26 +207,29 @@ def run(
             raise SpendGuardNotSeeded(
                 f"spend guard not seeded from spend state: guard.tokens={guard.tokens} stored={stored}"
             )
-        backlog_verified = True
+        job = Ingestion.load(spend_state.store, cfg.kb_id, cfg.kb_data_source_id, cfg.repos, collecting=True)
+        if job.status == "accepted":
+            raise RuntimeError("Reconcile outstanding spend before collecting")
+        job.repos = sorted(set(job.repos).union(repo.lower() for repo in cfg.repos))
+        job.save(spend_state.store)
         try:
             guard.check()
             collect_repositories(cfg, gh, storage, guard, redact_fn, now_iso, stats, uuid4().hex)
         except SpendLimitExceeded as exc:
             halted = True
             log.warning("spend_halt spent_usd=%.2f", exc.spent_usd)
-
-        if not halted:
-            job_id = bedrock.start_ingestion(agent, cfg.kb_id, cfg.kb_data_source_id)
-            attempted = True
-        completed = True
-    finally:
-        if backlog_verified:
-            pending_tokens = 0 if job_id is not None else guard.tokens
+        finally:
             try:
-                spend_state.write_pending_tokens(pending_tokens)
+                spend_state.write_pending_tokens(guard.tokens)
             except Exception:
                 log.error("spend_state_write_failed")
                 state_write_failed = True
+        if not halted and not state_write_failed:
+            job.refresh(agent, spend_state)
+            job_id = job.dispatch(agent, spend_state, guard.tokens, guard.limit_usd)
+            attempted = True
+        completed = True
+    finally:
         run_failed = not completed or stats.failed or state_write_failed
         ingestion_skipped = attempted and job_id is None
         try:
