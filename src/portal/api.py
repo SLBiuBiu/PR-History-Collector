@@ -17,6 +17,7 @@ from rules_miner.rules_store import _verified, approve_rules, approved_rules
 
 from .auth import Auth, Input, admin, require
 from .jobs import COMMANDS, enqueue, local_runner
+from .kubernetes import KubernetesRunner
 from .settings import environment, save, settings, storage
 from .state import State
 
@@ -65,6 +66,13 @@ def history_for(repos):
 def create_app(runner=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     state = State()
+    if runner is None:
+        mode = os.getenv("PORTAL_RUNNER", "local")
+        if mode not in {"local", "kubernetes"}:
+            raise ValueError("Unknown PORTAL_RUNNER")
+        runner = KubernetesRunner() if mode == "kubernetes" else local_runner
+    if hasattr(runner, "reconcile"):
+        runner.reconcile(state)
     app.state.auth = auth = Auth(state)
 
     @app.middleware("http")
@@ -132,6 +140,8 @@ def create_app(runner=None):
 
     @app.get("/api/runs", dependencies=[Depends(require)])
     def runs():
+        if hasattr(runner, "reconcile"):
+            runner.reconcile(state)
         with state.connect() as db:
             return [
                 dict(row)
@@ -150,7 +160,7 @@ def create_app(runner=None):
         if missing := config["missing"][body.action]:
             raise HTTPException(422, "Check " + ", ".join(missing))
         env = environment(body.action, repo["repo"], config)
-        return enqueue(state, background, runner or local_runner, body.action, repo["repo"], env)
+        return enqueue(state, background, runner, body.action, repo["repo"], env)
 
     @app.get("/api/repos/{owner}/{name}/rules", dependencies=[Depends(require)])
     def rules(owner: str, name: str):

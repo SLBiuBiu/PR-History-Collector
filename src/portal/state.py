@@ -26,10 +26,12 @@ class State:
                 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT);
                 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, repo TEXT, action TEXT, status TEXT,
                     message TEXT, started INTEGER, finished INTEGER);
+                CREATE TABLE IF NOT EXISTS cluster_jobs(run_id INTEGER PRIMARY KEY, name TEXT UNIQUE);
                 CREATE UNIQUE INDEX IF NOT EXISTS active ON runs(status) WHERE status='running';
             """)
             db.execute(
-                "UPDATE runs SET status='failed',message='Service restarted',finished=? WHERE status='running'",
+                "UPDATE runs SET status='failed',message='Service restarted',finished=? "
+                "WHERE id NOT IN (SELECT run_id FROM cluster_jobs) AND status='running'",
                 (now(),),
             )
 

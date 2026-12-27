@@ -284,3 +284,37 @@ def test_console(state):
         assert client.get("/api/repos").status_code == 401
         for private in ("api.py", "bootstrap.secret", "portal.db"):
             assert client.get("/" + private).status_code == 404
+
+
+def test_cluster_restart_status(state, monkeypatch):
+    import httpx
+    from portal.kubernetes import KubernetesRunner
+
+    for key, value in dict(
+        PORTAL_RUNNER="kubernetes",
+        JOB_NAMESPACE="example",
+        JOB_SERVICE_ACCOUNT="demo-worker",
+        JOB_IMAGE="example/worker:v1",
+        JOB_SECRET="worker",
+        JOB_SECRET_KEYS="GITHUB_PRIVATE_KEY_PEM",
+        JOB_HISTORY_CLAIM="demo-history",
+        GITHUB_APP_ID="123",
+        GITHUB_INSTALLATION_ID="456",
+    ).items():
+        monkeypatch.setenv(key, value)
+    calls = []
+
+    def request(self, method, path, **kwargs):
+        calls.append(method)
+        if method == "POST":
+            return httpx.Response(201)
+        return httpx.Response(200, json={"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
+
+    monkeypatch.setattr(KubernetesRunner, "request", request)
+    with TestClient(create_app()) as c:
+        creds = bootstrap(c, state)
+        assert c.post("/api/runs", json=dict(repo=REPO, action="collect")).status_code == 202
+    with TestClient(create_app()) as c:
+        assert calls == ["POST", "GET"]
+        assert c.post("/api/login", json=creds).is_success
+        assert c.get("/api/runs").json()[0]["status"] == "succeeded"

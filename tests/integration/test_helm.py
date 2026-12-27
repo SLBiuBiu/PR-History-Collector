@@ -1,0 +1,82 @@
+import json
+import shutil
+import subprocess
+
+import pytest
+import yaml
+
+CHART = "deploy/helm/pr-history-collector"
+pytestmark = pytest.mark.skipif(not shutil.which("helm"), reason="Helm required")
+
+
+def render(**values):
+    result = subprocess.run(
+        ["helm", "template", "demo", CHART, "-f", "-"],
+        text=True,
+        input=json.dumps(values),
+        capture_output=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    return {d["metadata"]["name"] + d["kind"]: d for d in yaml.safe_load_all(result.stdout) if d}
+
+
+def test_filesystem():
+    docs = render()
+    portal = docs["demo-portalDeployment"]["spec"]["template"]["spec"]
+    assert portal["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
+    assert portal["serviceAccountName"] == "demo-portal"
+    assert len(portal["volumes"]) == 2
+    assert docs["demo-portalRole"]["rules"] == [dict(apiGroups=["batch"], resources=["jobs"], verbs=["get", "create"])]
+    assert "demo-mcpDeployment" not in docs
+
+
+def test_aws():
+    docs = render(
+        storage=dict(provider="s3", bucket="sample-bucket", region="eu-west-1"),
+        serviceAccounts=dict(worker=dict(annotations={"eks.amazonaws.com/role-arn": "example"})),
+        mcp=dict(enabled=True, existingSecret="reader", repos="org/name"),
+        env=dict(GITHUB_APP_ID="1", GITHUB_INSTALLATION_ID="2", AI_PROVIDER="openai"),
+        existingSecret="credentials",
+        secretKeys=["GITHUB_PRIVATE_KEY_PEM", "OPENAI_API_KEY"],
+        cronJobs=dict(daily=dict(schedule="0 5 * * *", action="collect", repo="org/name")),
+    )
+    assert "demo-historyPersistentVolumeClaim" not in docs
+    assert docs["demo-workerServiceAccount"]["metadata"]["annotations"]["eks.amazonaws.com/role-arn"] == "example"
+    pod = docs["demo-portalDeployment"]["spec"]["template"]["spec"]
+    env = {e["name"]: e.get("value") for e in pod["containers"][0]["env"]}
+    assert env["JOB_SERVICE_ACCOUNT"] == "demo-worker" and env["JOB_SECRET"] == "credentials"
+    assert env["JOB_IMAGE"] == pod["containers"][0]["image"]
+    assert env["S3_BUCKET"] == "sample-bucket" and env["AWS_REGION"] == "eu-west-1"
+    cron = docs["demo-dailyCronJob"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert cron["serviceAccountName"] == "demo-worker" and not cron["automountServiceAccountToken"]
+    assert "GITHUB_PRIVATE_KEY_PEM" in str(cron) and "OPENAI_API_KEY" not in str(cron)
+    reader = docs["demo-mcpDeployment"]["spec"]["template"]["spec"]
+    assert "MCP_BEARER_TOKEN" in str(reader) and "GITHUB" not in str(reader)
+    for spec in [cron, pod, reader]:
+        assert spec["securityContext"]["runAsNonRoot"]
+        assert not spec["containers"][0]["securityContext"]["allowPrivilegeEscalation"]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"env": {"OPENAI_API_KEY": "invalid"}},
+        {"secretKeys": ["OIDC_CLIENT_SECRET"], "existingSecret": "demo"},
+        {"storage": {"provider": "s3"}},
+        {"cronJobs": {"daily": {"action": "exec", "repo": "org/name", "schedule": "* * * * *"}}},
+    ],
+)
+def test_invalid(values):
+    with pytest.raises(AssertionError):
+        render(**values)
+
+
+def test_private_directories():
+    docs = render()
+    (init,) = docs["demo-portalDeployment"]["spec"]["template"]["spec"]["initContainers"]
+    assert "0o700" in str(init["command"]) and "/state/private" in str(init["command"])
+    assert "/history/private" in str(init["command"])
+    aws = render(storage=dict(provider="s3", bucket="sample-bucket"))
+    (init,) = aws["demo-portalDeployment"]["spec"]["template"]["spec"]["initContainers"]
+    assert "/history/private" not in str(init)

@@ -1,0 +1,34 @@
+# Replace with an operator-built image, preferably pinned by digest.
+image: registry.example.invalid/pr-history-collector:0.1.0
+serviceAccounts:
+  portal:
+    annotations: {}
+  worker:
+    annotations: {}
+  mcp:
+    annotations: {}
+state:
+  size: 1Gi
+  storageClass: ""
+storage:
+  provider: filesystem
+  size: 10Gi
+  storageClass: ""
+  bucket: ""
+  region: us-east-1
+# Non-secret collector, AI and index settings only.
+env: {}
+# Worker Secret name and list of available keys.
+existingSecret: ""
+secretKeys: []
+portal:
+  origin: http://127.0.0.1:8080
+  auth: local
+  oidc: {}
+  # Optional PORTAL_BOOTSTRAP_SECRET and OIDC_CLIENT_SECRET keys.
+  existingSecret: ""
+mcp:
+  enabled: false
+  existingSecret: ""
+  repos: ""
+cronJobs: {}

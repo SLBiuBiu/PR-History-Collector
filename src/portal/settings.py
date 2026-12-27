@@ -66,7 +66,11 @@ def settings(db):
         key: saved.get(key, os.getenv(key, "none" if key in CHOICES else "36" if key == "SINCE_MONTHS" else ""))
         for key in FIELDS
     }
-    present = {name: bool(secret(name)) for name in SECRETS}
+    if os.getenv("PORTAL_RUNNER") == "kubernetes":
+        keys = os.getenv("JOB_SECRET_KEYS", "").split(",")
+        present = {name: name in keys for name in SECRETS}
+    else:
+        present = {name: bool(secret(name)) for name in SECRETS}
     missing = {}
     common = []
     try:
@@ -160,5 +164,6 @@ def environment(action, repo, config):
             credentials.append("OPENAI_API_KEY")
     env = {key: os.environ[key] for key in names if os.getenv(key)}
     env.update({k: v for k, v in config["values"].items() if v})
-    env.update({key: secret(key) for key in credentials})
+    if os.getenv("PORTAL_RUNNER") != "kubernetes":
+        env.update({key: secret(key) for key in credentials})
     return dict(env, REPOS=repo, FULL_BACKFILL=str(action == "backfill").lower(), COLLECTOR_STRICT_EXIT="1")

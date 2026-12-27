@@ -3,6 +3,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+from uuid import uuid4
 
 from fastapi import HTTPException
 
@@ -23,10 +24,15 @@ class IncompleteCollection(Exception):
     """Only fixed, credential-free messages may cross this boundary."""
 
 
-def local_runner(action, repo, env, *, lock_fd):
-    argv = [sys.executable, "-I", "-m", "portal.worker", *COMMANDS[action]]
+def worker_command(executable, action, repo):
+    argv = [executable, "-I", "-m", "portal.worker", *COMMANDS[action]]
     if action not in {"collect", "backfill", "init"}:
         argv.extend(["--repo", repo])
+    return argv
+
+
+def local_runner(action, repo, env, *, lock_fd):
+    argv = worker_command(sys.executable, action, repo)
     result = subprocess.run(
         argv,
         env=env,
@@ -47,6 +53,10 @@ def local_runner(action, repo, env, *, lock_fd):
 
 
 def enqueue(state, background, runner, action, repo, env):
+    job_name = None
+    if hasattr(runner, "reconcile"):
+        runner.reconcile(state)
+        job_name = "history-" + uuid4().hex
     lock = None
     try:
         if runner is local_runner:
@@ -59,12 +69,18 @@ def enqueue(state, background, runner, action, repo, env):
                     VALUES(?,?,'running','',?) RETURNING *""",
                 (repo, action, now()),
             ).fetchone()
+            if job_name:
+                db.execute("INSERT INTO cluster_jobs VALUES (?,?)", (row["id"], job_name))
     except Exception as exc:
         if lock:
             lock.close()
         if isinstance(exc, (sqlite3.IntegrityError, BlockingIOError)):
             raise HTTPException(409, "A job is already running") from None
         raise
+
+    if job_name:
+        runner.submit(state, row["id"], job_name, action, repo, env)
+        return dict(row)
 
     def execute():
         message = "Job failed. Check provider configuration, permissions, budget and repository locks."

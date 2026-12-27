@@ -1,0 +1,54 @@
+# Run on an existing cluster
+
+Use a dedicated namespace, a DNS-label Helm release name, a registry accessible to the cluster and an image built from [the Dockerfile](../../docker/Dockerfile). Replace the placeholder image with your immutable digest. The chart creates internal ClusterIP Services only. Restrict network access and use a trusted TLS proxy plus the matching HTTPS `portal.origin` before exposing the portal. Protect MCP traffic with TLS.
+
+The single portal replica uses a retained ReadWriteOnce PVC for SQLite and bootstrap state, even with S3. Use a storage class that supports SQLite locking, UID/GID 10001 and fsGroup. A non-root init container creates private directories with mode 0700. Filesystem history also needs a shared ReadWriteMany class with POSIX locks, atomic renames and support for OnRootMismatch that preserves private subdirectories on remount. Set `state.storageClass` and `storage.storageClass` separately as needed. Workers never mount portal state. MCP mounts history read-only.
+
+## Install
+
+Create Secrets in the target namespace through your secret manager. Keep credentials out of Helm values, CLI arguments, source control and endpoint URLs. Supply only names and key availability. The portal reports the declared worker keys and cannot check their contents. Missing keys prevent worker Pods from starting.
+
+* `existingSecret` holds `GITHUB_PRIVATE_KEY_PEM` for collection, `PGVECTOR_DSN` for indexing and `OPENAI_API_KEY` for OpenAI. List only available keys under `secretKeys`.
+* `portal.existingSecret` can supply `PORTAL_BOOTSTRAP_SECRET` or `OIDC_CLIENT_SECRET`. For OIDC configure `portal.oidc` with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_ADMIN_SUBJECTS` and `OIDC_READER_SUBJECTS`. Set `portal.auth: oidc` to disable local login after verifying access.
+* Optional `mcp.enabled: true` requires `mcp.existingSecret` with `MCP_BEARER_TOKEN` and a comma-separated `mcp.repos` allowlist.
+
+Example operator values for a scheduled collection follow. Omit `cronJobs` to run manually. Schedules use the controller's time zone. Each schedule accepts one lowercase repository and one of `collect`, `mine`, `retry-mine`, `index` or `retry-index`. Scheduled jobs read the chart's non-secret `env` settings independently of portal edits. Supply provider, model, pricing, budgets and dimensions as applicable before enabling paid actions.
+
+```yaml
+image: registry.example.org/history:v1
+existingSecret: history-worker
+secretKeys: [GITHUB_PRIVATE_KEY_PEM]
+env:
+  GITHUB_APP_ID: "123"
+  GITHUB_INSTALLATION_ID: "456"
+  SINCE_MONTHS: "12"
+cronJobs:
+  daily:
+    schedule: "0 5 * * *"
+    action: collect
+    repo: example/widgets
+```
+
+From the repository root, after reviewing the rendered output and preparing the namespace, use the following commands.
+
+```sh
+chart=deploy/helm/pr-history-collector
+helm lint "$chart" -f operator.yaml
+helm template demo "$chart" -n history -f operator.yaml
+helm upgrade --install demo "$chart" -n history -f operator.yaml --wait --timeout 5m
+kubectl -n history port-forward service/demo-portal 8080:8080
+```
+
+Open http://127.0.0.1:8080. For the default local login, retrieve the generated bootstrap code privately with `kubectl -n history exec deployment/demo-portal -c portal -- cat /state/private/bootstrap.secret` unless you supplied it. Complete setup and stop port-forwarding when finished.
+
+## EKS and permissions
+
+Set `storage.provider: s3`, `storage.bucket` and `storage.region`. Under `serviceAccounts.portal.annotations`, `serviceAccounts.worker.annotations` and `serviceAccounts.mcp.annotations` set `eks.amazonaws.com/role-arn` to each workload's distinct IRSA role. Match each trust policy to the namespace and service account (`demo-portal`, `demo-worker`, `demo-mcp` here). Use read-only history access for MCP, history reads and rule approvals for the portal, and workload-specific history writes and optional model or ingestion grants for workers. For managed ingestion set `env.INGESTION_PROVIDER` to `bedrock` and supply `KB_ID`, `KB_DATA_SOURCE_ID` and `SPEND_LIMIT_USD`. Verify costs before scheduling jobs.
+
+Only the portal receives Kubernetes API credentials and a Role granting get/create on batch Jobs. Job creation is powerful. Enforce admission controls for allowed images, worker accounts, PVCs and Secret references. Keep unrelated resources outside this namespace. Workers and MCP have no RoleBindings or default API token mounts. IRSA projects its own identity independently.
+
+## Status and cleanup
+
+The portal saves the Job name before submission and reconciles on startup, run listing and subsequent submissions. Each API request has a five-second network timeout. Ambiguous submissions are checked by name without replay. Jobs have a one-hour deadline and no retries. Missing Jobs fail after a 30-second grace period. If the API stays unavailable, the portal marks the run timed out after 62 minutes. Inspect the cluster before resubmitting. Completed portal Jobs expire after one day. Refresh status before expiry to record the outcome.
+
+Stop schedules and let active Jobs finish before uninstalling or switching runners. Inspect `kubectl -n history get jobs` for remaining portal-created Jobs. Run `helm uninstall demo -n history`. Operator Secrets, retained PVCs and external storage remain. Back up the state and history before explicitly removing obsolete claims or deprovisioning cloud resources.

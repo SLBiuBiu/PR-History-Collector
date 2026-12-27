@@ -1,0 +1,77 @@
+{{- $commands := dict "collect" (list "collector") "mine" (list "rules_miner" "mine") "retry-mine" (list "rules_miner" "retry") "index" (list "knowledge_base") "retry-index" (list "knowledge_base" "--retry") }}
+{{- $local := eq .Values.storage.provider "filesystem" }}
+{{- range $name, $job := .Values.cronJobs }}
+{{- $full := printf "%s-%s" $.Release.Name $name }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,50}[a-z0-9])?$" $full) }}{{ fail "Invalid CronJob name or length" }}{{ end }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,38}/[a-z0-9._-]{1,100}$" $job.repo) }}{{ fail "Invalid repo" }}{{ end }}
+{{- $args := required "Unsupported CronJob action" (get $commands $job.action) }}
+{{- $env := $.Values.env }}
+{{- $keys := list }}
+{{- $selected := dict }}
+{{- if eq $job.action "collect" }}
+{{- $keys = list "GITHUB_PRIVATE_KEY_PEM" }}
+{{- $selected = pick $env "GITHUB_APP_ID" "GITHUB_INSTALLATION_ID" "SINCE_MONTHS" "INGESTION_PROVIDER" "KB_ID" "KB_DATA_SOURCE_ID" "SPEND_LIMIT_USD" }}
+{{- $_ := set $selected "COLLECTOR_STRICT_EXIT" "1" }}
+{{- else }}
+{{- $provider := $env.AI_PROVIDER }}
+{{- if hasSuffix "mine" $job.action }}
+{{- $selected = pick $env "AI_PROVIDER" "AI_MODEL" "AI_BUDGET_USD" "AI_INPUT_USD_PER_MILLION" "AI_OUTPUT_USD_PER_MILLION" "MINER_BATCH_SIZE" "MIN_SUPPORT" "CONSOLIDATE_RULES" }}
+{{- else }}
+{{- $provider = $env.EMBEDDING_PROVIDER }}
+{{- $keys = list "PGVECTOR_DSN" }}
+{{- $selected = pick $env "EMBEDDING_PROVIDER" "EMBEDDING_MODEL" "EMBEDDING_DIMENSIONS" "EMBEDDING_BUDGET_USD" "EMBEDDING_INPUT_USD_PER_MILLION" "VECTOR_PROVIDER" }}
+{{- end }}
+{{- if eq $provider "openai" }}
+{{- $keys = append $keys "OPENAI_API_KEY" }}
+{{- with $env.OPENAI_BASE_URL }}{{- $_ := set $selected "OPENAI_BASE_URL" . }}{{- end }}
+{{- else if eq $provider "ollama" }}
+{{- with $env.OLLAMA_BASE_URL }}{{- $_ := set $selected "OLLAMA_BASE_URL" . }}{{- end }}
+{{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $full }}
+spec:
+  schedule: {{ required "Schedule required" $job.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 3600
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ $.Release.Name }}-worker
+          automountServiceAccountToken: false
+          {{- include "history.security" $ | nindent 10 }}
+          {{- if $local }}
+          volumes:
+            - name: history
+              persistentVolumeClaim:
+                claimName: {{ $.Release.Name }}-history
+          {{- end }}
+          containers:
+            - name: worker
+              image: {{ $.Values.image | quote }}
+              command: {{ concat (list "python" "-I" "-m" "portal.worker") $args | toJson }}
+              {{- include "history.container" $ | nindent 14 }}
+              {{- if $local }}
+              volumeMounts:
+                - {name: history, mountPath: /history}
+              {{- end }}
+              env:
+                {{- include "history.storage" $ | nindent 16 }}
+                - {name: REPOS, value: {{ $job.repo | quote }}}
+                {{- include "history.env" $selected | nindent 16 }}
+                {{- range $key := $keys }}
+                {{- if not (has $key $.Values.secretKeys) }}{{ fail (printf "Missing secretKeys entry for %s" $key) }}{{ end }}
+                - name: {{ $key }}
+                  valueFrom:
+                    secretKeyRef: {name: {{ $.Values.existingSecret | quote }}, key: {{ $key }}}
+                {{- end }}
+{{- end }}

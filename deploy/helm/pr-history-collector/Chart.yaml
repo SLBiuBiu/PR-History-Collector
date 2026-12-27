@@ -1,0 +1,5 @@
+apiVersion: v2
+name: pr-history-collector
+description: Single-replica history portal with Kubernetes workers and optional MCP
+version: 0.1.0
+type: application

@@ -1,0 +1,19 @@
+{{- range $name, $cfg := dict "state" .Values.state "history" .Values.storage }}
+{{- if or (eq $name "state") (eq $.Values.storage.provider "filesystem") }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [{{ ternary "ReadWriteOnce" "ReadWriteMany" (eq $name "state") }}]
+  {{- with $cfg.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $cfg.size | quote }}
+{{- end }}
+{{- end }}

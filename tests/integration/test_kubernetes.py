@@ -1,0 +1,153 @@
+import json
+
+import httpx
+import pytest
+from fastapi import BackgroundTasks, HTTPException
+
+from portal.jobs import enqueue
+from portal.kubernetes import KubernetesRunner
+from portal.settings import environment, settings
+from portal.state import State
+
+
+@pytest.fixture
+def cluster(monkeypatch, tmp_path):
+    monkeypatch.setenv("PORTAL_STATE_DIR", str(tmp_path))
+    for key, value in dict(
+        JOB_NAMESPACE="history",
+        JOB_IMAGE="registry.example/app:v1",
+        JOB_SERVICE_ACCOUNT="demo-worker",
+        JOB_SECRET="credentials",
+        JOB_SECRET_KEYS="PGVECTOR_DSN,GITHUB_PRIVATE_KEY_PEM,OPENAI_API_KEY",
+        PORTAL_RUNNER="kubernetes",
+        STORAGE_PROVIDER="s3",
+        S3_BUCKET="history",
+        AWS_REGION="eu-west-1",
+        GITHUB_APP_ID="12",
+        GITHUB_INSTALLATION_ID="34",
+        AI_PROVIDER="openai",
+        AI_MODEL="custom",
+        OPENAI_BASE_URL="https://example.org/v1",
+        AI_BUDGET_USD="1",
+        AI_INPUT_USD_PER_MILLION="1",
+        AI_OUTPUT_USD_PER_MILLION="2",
+        PORTAL_BOOTSTRAP_SECRET="sensitive",
+        AWS_ROLE_ARN="sensitive",
+    ).items():
+        monkeypatch.setenv(key, value)
+    responses = []
+    requests = []
+
+    def request(self, method, path, **kwargs):
+        requests.append((method, path, kwargs))
+        return responses.pop(0)
+
+    monkeypatch.setattr(KubernetesRunner, "request", request)
+    return requests, responses
+
+
+def submit(state, runner):
+    with state.connect() as db:
+        config = settings(db)
+    assert not config["missing"]["mine"]
+    env = environment("mine", "org/name", config)
+    enqueue(state, BackgroundTasks(), runner, "mine", "org/name", env)
+
+
+def test_launch_and_restart(cluster):
+    requests, responses = cluster
+    responses.append(httpx.Response(201))
+    runner = KubernetesRunner()
+    submit(State(), runner)
+    method, path, args = requests[0]
+    assert (method, path) == ("POST", "/apis/batch/v1/namespaces/history/jobs")
+    spec = args["json"]["spec"]
+    assert spec["activeDeadlineSeconds"] == 3600 and spec["backoffLimit"] == 0
+    pod = spec["template"]["spec"]
+    assert pod["serviceAccountName"] == "demo-worker" and not pod["automountServiceAccountToken"]
+    (container,) = pod["containers"]
+    assert container["command"] == ["python", "-I", "-m", "portal.worker", "rules_miner", "mine", "--repo", "org/name"]
+    env = {item["name"]: item for item in container["env"]}
+    assert env["OPENAI_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="credentials", key="OPENAI_API_KEY")
+    assert env["AI_MODEL"]["value"] == "custom" and env["S3_BUCKET"]["value"] == "history"
+    for forbidden in ["sensitive", "AWS_SECRET", "GITHUB_", "PGVECTOR", "PORTAL_", "AWS_ROLE"]:
+        assert forbidden not in json.dumps(spec)
+    state = State()
+    responses.append(httpx.Response(503, text="sensitive"))
+    with pytest.raises(HTTPException) as exc:
+        submit(state, runner)
+    assert exc.value.status_code == 409
+    responses.append(httpx.Response(200, json={"status": {"conditions": [{"type": "Complete", "status": "True"}]}}))
+    runner.reconcile(state)
+    assert requests[-1][1] == path + "/" + args["json"]["metadata"]["name"]
+    with state.connect() as db:
+        assert db.execute("select status from runs").fetchone()[0] == "succeeded"
+
+
+def test_timeout(cluster):
+    _, responses = cluster
+    responses.extend([httpx.Response(201), httpx.Response(200, json={})])
+    runner = KubernetesRunner()
+    state = State()
+    submit(state, runner)
+    with state.connect() as db:
+        db.execute("update runs set started=1")
+    runner.reconcile(state)
+    with state.connect() as db:
+        row = db.execute("select * from runs").fetchone()
+        assert row["status"] == "failed" and "time" in row["message"]
+
+
+def test_scope_and_validation(cluster, monkeypatch):
+    runner = KubernetesRunner()
+    env = dict(GITHUB_PRIVATE_KEY_PEM="sensitive", PORTAL_AUTH="sensitive", STORAGE_PROVIDER="s3", S3_BUCKET="history")
+    job = runner.job("demo", "backfill", "org/name", env)
+    assert "sensitive" not in json.dumps(job)
+    assert "GITHUB_PRIVATE_KEY_PEM" in json.dumps(job)
+    for action, repo in [("exec", "org/name"), ("mine", "../x")]:
+        with pytest.raises(ValueError):
+            runner.job("demo", action, repo, env)
+    monkeypatch.setenv("JOB_NAMESPACE", "../bad")
+    with pytest.raises(ValueError):
+        KubernetesRunner()
+
+
+def test_failed_submission_and_deadline_no_details(cluster):
+    requests, responses = cluster
+    state = State()
+    runner = KubernetesRunner()
+    responses.extend(
+        [
+            httpx.Response(403, text="sensitive"),
+            httpx.Response(201),
+            httpx.Response(
+                200,
+                json={
+                    "status": {
+                        "conditions": [
+                            {"status": "True", "type": "Failed", "reason": "DeadlineExceeded", "message": "sensitive"}
+                        ]
+                    }
+                },
+            ),
+        ]
+    )
+    submit(state, runner)
+    submit(state, runner)
+    runner.reconcile(state)
+    with state.connect() as db:
+        rows = db.execute("select status, message from runs order by id").fetchall()
+        assert [row["status"] for row in rows] == ["failed", "failed"]
+        assert all("sensitive" not in row["message"] for row in rows)
+        assert "time" in rows[1]["message"]
+
+
+def test_filesystem_job(cluster, monkeypatch):
+    monkeypatch.setenv("JOB_HISTORY_CLAIM", "demo-history")
+    runner = KubernetesRunner()
+    job = runner.job("demo", "retry-index", "org/name", {"EMBEDDING_PROVIDER": "bedrock"})
+    spec = job["spec"]["template"]["spec"]
+    assert spec["volumes"][0]["persistentVolumeClaim"]["claimName"] == "demo-history"
+    assert spec["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
+    assert "PGVECTOR_DSN" in str(spec) and "OPENAI_API_KEY" not in str(spec)
+    assert "portal" not in str(spec["volumes"])

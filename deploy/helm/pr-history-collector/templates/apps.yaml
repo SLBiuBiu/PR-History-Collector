@@ -1,0 +1,128 @@
+{{- include "history.validate" . }}
+{{- $local := eq .Values.storage.provider "filesystem" }}
+{{- range $role := list "portal" "mcp" }}
+{{- $portal := eq $role "portal" }}
+{{- if or $portal $.Values.mcp.enabled }}
+{{- $name := printf "%s-%s" $.Release.Name $role }}
+{{- $port := ternary 8080 8000 $portal }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - port: {{ $port }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: {{ $portal }}
+      {{- include "history.security" $ | nindent 6 }}
+      {{- if or $portal $local }}
+      volumes:
+        {{- if $portal }}
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $.Release.Name }}-state
+        {{- end }}
+        {{- if $local }}
+        - name: history
+          persistentVolumeClaim:
+            claimName: {{ $.Release.Name }}-history
+        {{- end }}
+      {{- end }}
+      {{- if $portal }}
+      initContainers:
+        - name: private-directories
+          image: {{ $.Values.image | quote }}
+          {{- include "history.container" $ | nindent 10 }}
+          command:
+            - python
+            - -I
+            - -c
+            - |
+              import os, sys
+              for path in sys.argv[1:]:
+                  os.makedirs(path, mode=0o700, exist_ok=True)
+                  fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+                  os.fchmod(fd, 0o700)
+                  os.close(fd)
+            - /state/private
+            {{- if $local }}
+            - /history/private
+            {{- end }}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            {{- if $local }}
+            - {name: history, mountPath: /history}
+            {{- end }}
+      {{- end }}
+      containers:
+        - name: {{ $role }}
+          image: {{ $.Values.image | quote }}
+          command: [{{ ternary "portal-api" "mcp-server" $portal }}]
+          {{- include "history.container" $ | nindent 10 }}
+          {{- if or $portal $local }}
+          volumeMounts:
+            {{- if $portal }}
+            - {name: state, mountPath: /state}
+            {{- end }}
+            {{- if $local }}
+            - {name: history, mountPath: /history, readOnly: {{ not $portal }}}
+            {{- end }}
+          {{- end }}
+          readinessProbe:
+            {{- if $portal }}
+            httpGet: {path: /healthz, port: 8080}
+            {{- else }}
+            tcpSocket: {port: 8000}
+            {{- end }}
+          env:
+            {{- include "history.storage" $ | nindent 12 }}
+            {{- if $portal }}
+            - {name: PORTAL_HOST, value: "0.0.0.0"}
+            - {name: PORTAL_STATE_DIR, value: "/state/private"}
+            - {name: PORTAL_RUNNER, value: kubernetes}
+            - {name: PORTAL_ORIGIN, value: {{ $.Values.portal.origin | quote }}}
+            - {name: PORTAL_AUTH, value: {{ $.Values.portal.auth | quote }}}
+            - {name: JOB_NAMESPACE, value: {{ $.Release.Namespace | quote }}}
+            - {name: JOB_SERVICE_ACCOUNT, value: "{{ $.Release.Name }}-worker"}
+            - {name: JOB_IMAGE, value: {{ $.Values.image | quote }}}
+            - {name: JOB_HISTORY_CLAIM, value: "{{ $.Release.Name }}-history"}
+            - {name: JOB_SECRET, value: {{ $.Values.existingSecret | quote }}}
+            - {name: JOB_SECRET_KEYS, value: {{ join "," $.Values.secretKeys | quote }}}
+            {{- include "history.env" $.Values.env | nindent 12 }}
+            {{- include "history.env" $.Values.portal.oidc | nindent 12 }}
+            {{- if $.Values.portal.existingSecret }}
+            {{- range $key := list "OIDC_CLIENT_SECRET" "PORTAL_BOOTSTRAP_SECRET" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.portal.existingSecret | quote }}, key: {{ $key }}, optional: true}
+            {{- end }}
+            {{- end }}
+            {{- else }}
+            - {name: MCP_HOST, value: "0.0.0.0"}
+            - {name: REPOS, value: {{ required "Set mcp.repos" $.Values.mcp.repos | quote }}}
+            - name: MCP_BEARER_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ required "Set mcp.existingSecret" $.Values.mcp.existingSecret | quote }}, key: MCP_BEARER_TOKEN}
+            {{- end }}
+{{- end }}
+{{- end }}
