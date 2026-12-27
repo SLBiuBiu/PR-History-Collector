@@ -88,4 +88,4 @@ def release_collector_lock(s3, bucket: str, etag: str, key: str = LOCK_KEY) -> N
     try:
         s3.delete_object(Bucket=bucket, Key=key, IfMatch=etag)
     except Exception as exc:
-        log.error("collector_lock_release_failed error=%s: %s", type(exc).__name__, exc)
+        log.error("collector_lock_release_failed error=%s", type(exc).__name__)

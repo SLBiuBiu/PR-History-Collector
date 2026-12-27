@@ -714,3 +714,16 @@ def test_get_pull_files_patch_keeps_earlier_pages_when_a_later_page_fails(caplog
     http.close()
     assert text.count("diff --git") == 100
     assert "files_patch_partial" in caplog.text
+
+
+@respx.mock
+def test_partial_file_patch_logs_only_exception_type(caplog):
+    _mock_token()
+    respx.get(FILES_URL).mock(
+        side_effect=[httpx.Response(200, json=_files_page(100)), httpx.HTTPError("private request details")]
+    )
+    gh, http, _ = _client()
+    with http:
+        gh.get_pull_files_patch("example", "widgets", 7)
+    assert "error=HTTPError" in caplog.text
+    assert "private request details" not in caplog.text

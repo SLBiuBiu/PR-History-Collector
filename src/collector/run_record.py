@@ -72,8 +72,8 @@ class RunRecorder:
         try:
             self.started_at = self.now_fn()
             self._put(self._record("running", ended_at=None))
-        except Exception:
-            log.exception("run_record_write_failed run_id=%s", self.run_id)
+        except Exception as exc:
+            log.error("run_record_write_failed run_id=%s error=%s", self.run_id, type(exc).__name__)
 
     def finish(
         self,
@@ -104,8 +104,8 @@ class RunRecorder:
                 error=redact(f"{type(error).__name__}: {error}")[0][:_ERROR_MAX] if error else None,
             )
             self._put(record)
-        except Exception:
-            log.exception("run_record_write_failed run_id=%s", self.run_id)
+        except Exception as exc:
+            log.error("run_record_write_failed run_id=%s error=%s", self.run_id, type(exc).__name__)
 
     def _record(self, status: str, **fields) -> dict:
         record = {

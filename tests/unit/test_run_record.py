@@ -119,13 +119,14 @@ def test_error_is_redacted_and_truncated(s3):
 def test_writer_never_raises(caplog):
     class BoomS3:
         def put_object(self, **kw):
-            raise RuntimeError("s3 down")
+            raise RuntimeError("private storage details")
 
     rec = _recorder(BoomS3())
     with caplog.at_level("ERROR"):
         rec.start()
         rec.finish("failed", **_finish_kwargs(), error=ValueError("x"))
-    assert "run_record_write_failed run_id=rid" in caplog.text
+    assert caplog.text.count("run_record_write_failed run_id=rid error=RuntimeError") == 2
+    assert "private storage details" not in caplog.text
 
 
 def test_recorder_from_env_defaults(s3, monkeypatch):

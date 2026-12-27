@@ -300,7 +300,12 @@ class GitHubClient:
                 if page == 1:
                     raise
                 log.warning(
-                    "files_patch_partial repo=%s/%s pr=%d pages_read=%d error=%s", owner, repo, number, page - 1, exc
+                    "files_patch_partial repo=%s/%s pr=%d pages_read=%d error=%s",
+                    owner,
+                    repo,
+                    number,
+                    page - 1,
+                    type(exc).__name__,
                 )
                 break
             for f in files:

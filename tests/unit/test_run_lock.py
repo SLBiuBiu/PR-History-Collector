@@ -103,3 +103,13 @@ def test_custom_key_and_miner_window_are_independent_of_the_collector_lock():
     assert acquire_collector_lock(s3, "b", "r3", NOW + timedelta(hours=6), MINER_STALE_AFTER, key)
     assert acquire_collector_lock(s3, "b", "r4", NOW) is not None  # collector lock free
     release_collector_lock(s3, "b", etag, key)
+
+
+def test_release_failure_logs_only_exception_type(caplog):
+    class BrokenS3(FakeS3):
+        def delete_object(self, **kwargs):
+            raise RuntimeError("private storage details")
+
+    release_collector_lock(BrokenS3(), "b", "etag")
+    assert "collector_lock_release_failed error=RuntimeError" in caplog.text
+    assert "private storage details" not in caplog.text
