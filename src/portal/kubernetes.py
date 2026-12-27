@@ -31,7 +31,7 @@ def worker_env(action, repo, env, secret, keys):
         "STORAGE_PROVIDER": env.get("STORAGE_PROVIDER", "filesystem"),
         "AWS_EC2_METADATA_DISABLED": "true",
     }
-    names = {"AWS_REGION"}
+    names = {"AWS_REGION", "JOB_NAME", "TRIGGER"}
     if values["STORAGE_PROVIDER"] == "s3":
         names.update({"S3_BUCKET", "S3_ENDPOINT_URL"})
     elif values["STORAGE_PROVIDER"] == "filesystem":

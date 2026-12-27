@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from collector.metrics import emit
-from collector.run_record import new_run_id
+from collector.run_record import new_run_id, portal_metadata
 from core.ai import Generation, Generator
 from providers.ai.budget import Budget, BudgetUnavailable
 from providers.storage import aws_client
@@ -76,6 +76,7 @@ class MiningRun:
             "repos": [self.repo],
             "started_at": self.started.isoformat(),
             "ended_at": None if status == "running" else datetime.now(UTC).isoformat(),
+            **portal_metadata(),
             "status": status,
             "counts": asdict(self.counts),
             **self.model.usage(),

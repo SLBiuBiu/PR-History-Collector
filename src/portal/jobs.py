@@ -57,6 +57,7 @@ def enqueue(state, background, runner, action, repo, env, user=None):
     if hasattr(runner, "reconcile"):
         runner.reconcile(state)
         job_name = "history-" + uuid4().hex
+    env = dict(env, JOB_NAME=job_name or "history-" + uuid4().hex, TRIGGER="portal")
     lock = None
     try:
         if runner is local_runner:
@@ -65,9 +66,9 @@ def enqueue(state, background, runner, action, repo, env, user=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with state.connect() as db:
             row = db.execute(
-                """INSERT INTO runs(repo,action,status,message,started)
-                    VALUES(?,?,'running','',?) RETURNING *""",
-                (repo, action, now()),
+                """INSERT INTO runs(repo,action,status,message,started,job_name)
+                    VALUES(?,?,'running','',?,?) RETURNING *""",
+                (repo, action, now(), env["JOB_NAME"]),
             ).fetchone()
             if action == "backfill":
                 db.execute(

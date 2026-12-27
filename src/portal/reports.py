@@ -124,7 +124,34 @@ def repository_details(history, rows, runs):
         if not previous or (started or "") >= (previous["started_at"] or ""):
             latest[repo, group] = dict(started_at=started, status=status)
 
+    terminal = set()
+    legacy = defaultdict(list)
+    for job in runs:
+        if job["status"] == "running" or job["finished"] is None:
+            continue
+        kind = "mine" if job["action"] == "retry-mine" else job["action"]
+        key = (job["repo"], kind)
+        if job["job_name"]:
+            terminal.add((key, job["job_name"]))
+        else:
+            legacy[key].append((job["started"], job["finished"]))
+
+    def superseded(run):
+        if run["status"] != "running" or len(run["repos"]) != 1:
+            return False
+        key = (run["repos"][0], run["kind"])
+        if run["job_name"]:
+            return (key, run["job_name"]) in terminal
+        # Older portal workers had no correlation ID. Only infer a match for
+        # untagged starts within that job's whole-second execution window.
+        if run["trigger"] or not run["started_at"]:
+            return False
+        started = datetime.fromisoformat(run["started_at"]).timestamp()
+        return any(begin <= started < end + 1 for begin, end in legacy.get(key, ()))
+
     for run in stored_runs(history):
+        if superseded(run):
+            continue
         for repo in run["repos"]:
             update(repo, run["kind"], run["started_at"], run["status"])
     for run in runs:

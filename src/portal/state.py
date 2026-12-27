@@ -45,6 +45,8 @@ class State:
                 CREATE TABLE IF NOT EXISTS cluster_jobs(run_id INTEGER PRIMARY KEY, name TEXT UNIQUE);
                 CREATE UNIQUE INDEX IF NOT EXISTS active ON runs(status) WHERE status='running';
             """)
+            if "job_name" not in {row["name"] for row in db.execute("PRAGMA table_info(runs)")}:
+                db.execute("ALTER TABLE runs ADD COLUMN job_name TEXT")
             columns = {row["name"] for row in db.execute("PRAGMA table_info(repos)")}
             if "state" not in columns:
                 db.execute("ALTER TABLE repos ADD COLUMN state TEXT NOT NULL DEFAULT 'active'")

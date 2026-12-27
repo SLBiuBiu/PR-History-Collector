@@ -500,3 +500,47 @@ def test_scheduled_scope(state, monkeypatch, action):
         assert os.environ["REPOS"] == "sample/lib"
         assert c.delete("/api/repos/sample/lib").is_success
         assert not scheduled_scope(action)
+
+
+@pytest.mark.parametrize("action,kind,field", [("collect", "collect", "collection"), ("retry-mine", "mine", "mining")])
+def test_interrupted_worker_status(state, monkeypatch, action, kind, field):
+    monkeypatch.setenv("REPOS", REPO)
+    store = History.from_env().store
+    with TestClient(create_app()) as client:
+        bootstrap(client, state)
+        with sqlite3.connect(state / "portal.db") as db:
+            db.execute(
+                "INSERT INTO runs(repo,action,status,started,finished) VALUES(?,?,'failed',100,110)",
+                (REPO, action),
+            )
+        db.close()
+        record = dict(repos=[REPO], kind=kind, started_at="1970-01-01T00:01:45.123Z", status="running")
+        store.write("_runs/worker.json", json.dumps(record).encode(), "application/json")
+
+        def latest():
+            return client.get("/api/repos?details=true").json()[0][field]["status"]
+
+        assert latest() == "failed"
+        record.update(started_at="1970-01-01T00:02:00Z")
+        store.write("_runs/external.json", json.dumps(record).encode(), "application/json")
+        assert latest() == "running"
+
+
+def test_worker_identity_distinguishes_concurrent_external_job(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM", "example")
+    store = History.from_env().store
+    record = dict(repos=[REPO], kind="collect", started_at="2030-01-01T00:00:01Z", status="running")
+
+    def worker(action, repo, env):
+        data = dict(record, job_name=env["JOB_NAME"], trigger=env["TRIGGER"])
+        store.write("_runs/worker.json", json.dumps(data).encode(), "application/json")
+        return False
+
+    with TestClient(create_app(worker)) as client:
+        bootstrap(client, state)
+        client.put("/api/settings", json=dict(GITHUB_APP_ID="2", GITHUB_INSTALLATION_ID="3"))
+        assert client.post("/api/runs", json=dict(repo=REPO, action="collect")).is_success
+        assert client.get("/api/repos?details=true").json()[0]["collection"]["status"] == "failed"
+        store.write("_runs/external.json", json.dumps(record).encode(), "application/json")
+        assert client.get("/api/repos?details=true").json()[0]["collection"]["status"] == "running"

@@ -23,6 +23,12 @@ _ERROR_MAX = 300
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
+def portal_metadata() -> dict[str, str]:
+    if os.getenv("TRIGGER") == "portal" and (name := os.getenv("JOB_NAME")):
+        return {"job_name": name, "trigger": "portal"}
+    return {}
+
+
 def new_run_id(kind: str, now: dt.datetime, suffix: str | None = None) -> str:
     # Time first so `_runs/` keys list chronologically.
     return f"{now:%Y%m%dT%H%M%SZ}-{kind}-{suffix or secrets.token_hex(3)}"

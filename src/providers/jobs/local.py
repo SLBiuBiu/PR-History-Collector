@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from collector.collector import CollectionStats, collect_repositories
 from collector.redact import redact
+from collector.run_record import portal_metadata
 from collector.storage import Storage
 from core.contracts import CollectionConfig, Source
 from core.storage import ObjectStore
@@ -22,6 +23,7 @@ class LocalWorker:
 
         def save(status: str) -> None:
             state = {
+                **portal_metadata(),
                 "status": status,
                 "repos": list(cfg.repos),
                 "counts": asdict(stats),
