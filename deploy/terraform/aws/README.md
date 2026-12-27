@@ -1,0 +1,45 @@
+# AWS infrastructure for an existing EKS cluster
+
+Use Terraform 1.10+ and a dedicated commercial AWS account or trust boundary. This root creates a new history bucket and three IAM roles. The [Helm chart](../../helm/pr-history-collector/README.md) owns the workloads. No cluster, Kubernetes Secrets or GitHub credentials are provisioned here.
+
+## Offline checks
+
+Run in this directory. Initialization downloads the locked providers. Subsequent checks use local provider schemas and mock plans without AWS credentials.
+
+```sh
+terraform fmt -recursive -check
+terraform init -backend=false -input=false -lockfile=readonly
+terraform validate
+terraform test -parallelism=1
+```
+
+## Operator setup
+
+1. Verify account and region, an existing cluster with IRSA and an IAM OIDC provider registered for its HTTPS issuer with audience `sts.amazonaws.com`. Copy the issuer from the cluster identity. Reserve a dedicated namespace, an account-unique Helm release name for IAM role naming and an unused bucket name. Use separate deployments for unrelated repositories. Each role can list all object names in this bucket and MCP can read every archived PR. The application allowlist alone cannot isolate tenants.
+2. Copy `terraform.tfvars.example` to ignored `terraform.tfvars`. Replace all placeholders. Keep state, plans and overrides private. The default backend writes local state. Configure an encrypted, access-controlled backend with locking outside the history bucket before shared use. Keep credentials in your AWS credential chain.
+3. Review permissions and costs with your operator. Provisioning requires IAM role and policy management, reading the OIDC provider, S3 administration and, if selected, Bedrock administration with permission to pass the ingestion role, S3 Vectors and AWS Budgets access. Use your reviewed Terraform workflow to initialize the backend, inspect a plan and provision the resources.
+4. After provisioning, combine the generated overlay with private operator values from the chart guide. Use the same release and namespace throughout. Set an immutable image, worker Secret references, GitHub App IDs, portal authentication and storage class. Enforce namespace admission controls on Job creation. Restrict access to node credentials and who can run Pods under each service account.
+
+```sh
+umask 077
+terraform output -raw helm_values > aws.yaml
+chart=../../helm/pr-history-collector
+helm lint "$chart" -f operator.yaml -f aws.yaml
+helm template demo "$chart" -n history -f operator.yaml -f aws.yaml
+```
+
+Review the rendered manifests before following the chart install instructions with both values files. Use explicit repositories from portal jobs or schedules. The worker can collect records, write index state and publish candidate rules. Approve through the portal. CLI approval requires a separate trusted operator identity with equivalent approval and lock permissions. The worker cannot write approval hashes. MCP has read-only history access and stays disabled until configured in Helm.
+
+## Optional services and charges
+
+For managed indexing, confirm availability of Titan Text Embeddings V2, Bedrock Knowledge Bases and S3 Vectors in the selected region. Set `enable_bedrock = true` and a positive `embedding_limit_usd`. The overlay selects managed ingestion and search providers. Enable MCP search separately. Bedrock reads only `kb/` documents and metadata into a 1024-dimensional cosine index. Each sync covers the entire prefix. Review data-sharing rules before ingestion. IAM propagation can delay creation. Check the role trust and permissions before retrying a failed operation.
+
+Only Bedrock's ingestion role may invoke the embedding model by default. For direct Bedrock mining, patch review or pgvector embedding, attach separate operator-managed `bedrock:InvokeModel` permissions to the specific worker or MCP role for the exact model ARNs required. If using inference profiles, review the profile ARN and destination model ARNs and regions. Configure the corresponding Helm model, rates and budgets.
+
+The collector estimates pending embedding spend using its built-in rate. This estimate excludes other charges and can differ from billing. Optional `budget` emails alert at 80% and 100% of monthly actual **account-wide** USD costs. Billing data can lag. Neither control caps AWS charges. Review storage, versions, API requests, vectors, model use, monitoring and budget costs before scheduling work.
+
+## Retention and teardown
+
+Stop schedules, drain Jobs, remove the Helm release and back up the retained portal PVC and history. The bucket uses versioning, SSE-S3, public access blocks and a TLS requirement. There is no automatic expiry. Deleted or replaced objects, including locks, can retain versions and incur costs. Set an approved lifecycle and deletion policy for sensitive repository data.
+
+Disabling managed indexing removes the data source, indexed data, knowledge base and vector infrastructure. Preserve source documents for reindexing. For full removal, review a destroy plan first. To retain history, transfer ownership of the bucket and its protection resources to separate managed state before destroying the stack. To erase it, explicitly empty all versions and delete markers after backup and authorization. Forced bucket deletion is disabled. A failed destroy can still remove protection resources. Verify remaining buckets, policies, versions, indexes, alerts, IAM roles, Secrets and PVCs after teardown.

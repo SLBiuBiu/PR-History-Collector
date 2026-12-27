@@ -19,3 +19,12 @@ build/
 
 /.portal/
 /docker-compose.override.yml
+
+# Local infrastructure overrides, rendered values and saved plans
+*.tfvars.json
+*.tfplan
+*.tfbackend
+/deploy/terraform/aws/*.yaml
+/deploy/terraform/aws/*.hcl
+!/deploy/terraform/aws/.terraform.lock.hcl
+/deploy/terraform/aws/crash*.log

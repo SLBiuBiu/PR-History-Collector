@@ -1,0 +1,13 @@
+# Use the issuer from the target EKS cluster and a new, globally unique bucket.
+region      = "us-east-1"
+oidc_issuer = "https://issuer.example.invalid/id/demo"
+bucket_name = "replace-with-unique-history-name"
+namespace   = "history"
+release     = "demo"
+
+# Optional managed indexing. Estimate limit in USD per pending backlog.
+# enable_bedrock      = true
+# embedding_limit_usd = 5
+
+# Optional monthly AWS account alerts, independent of managed indexing.
+# budget = { usd = 50, email = "billing@example.invalid" }
