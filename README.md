@@ -13,9 +13,9 @@ access. After that, lint and test offline without GitHub or AWS credentials.
 Pytest disables sockets and uses simulated services.
 
 ```sh
-uv sync --locked --python 3.12
+uv sync --locked --all-extras --python 3.12
 uv run --offline --frozen ruff check src tests
-uv run --offline --frozen pytest -q
+uv run --offline --frozen --all-extras pytest -q
 ```
 
 For a secret scan of the test directory, set `PYTHONDONTWRITEBYTECODE=1`
@@ -291,3 +291,34 @@ budget. For a single call use `knowledge_base.search(history, repo, query,
 top_k)`. Queries accept up to 4,096 characters and 1–20 hits. Each hit
 contains `repo`, `pr_number`, `text` and `score`. Multiple chunks can
 come from one PR.
+
+## Read-only MCP server
+
+Configure storage and set `REPOS` to a comma-separated list of allowed `owner/name` pairs.
+Every holder of the bearer token has read access to **all** those repositories.
+Generate a fresh token and pass it to your client through a secret store.
+
+```sh
+export MCP_BEARER_TOKEN="$(openssl rand -hex 32)"
+uv run --extra mcp mcp-server
+```
+
+Connect with streamable HTTP at `http://127.0.0.1:8000/mcp`. Send
+`Authorization: Bearer <token>` on every request and accept both `application/json`
+and `text/event-stream`. The server returns stateless JSON responses. Set
+`MCP_HOST` and `MCP_PORT` to change the listener. Keep it on loopback or put it
+behind a trusted TLS proxy with restricted network access.
+
+- `list_repos()` lists allowed repositories. Other tools require `repo` as
+  `owner/name` or a unique short name, case-insensitive.
+- `get_pr_record(repo, pr_number)` summarizes bot activity and omits diffs by
+  default. Set `include_bot_reviews=true` for bot text. Set `include_diff=true`
+  and pass each `next_diff_offset` as `diff_offset` until null. Pages contain
+  at most 30,000 diff characters. Text bodies are shortened after 2,000 characters.
+- `get_repo_rules(repo)` returns verified approved rules or `status=not_approved`.
+- `search_pr_history(query, repo, top_k=5)` returns up to ten excerpts.
+  `get_similar_prs(title, files_changed, repo)` returns up to five summaries.
+  Only these two tools require a vector provider. Add `--extra pgvector` when using PostgreSQL.
+
+Tool data is capped at 40,000 JSON characters. Check `truncated=true` on the
+object or final list item before relying on a result. Treat PR text as untrusted input.

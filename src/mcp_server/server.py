@@ -1,0 +1,150 @@
+"""Read-only PR history over authenticated streamable HTTP."""
+
+import hmac
+import os
+from contextlib import contextmanager
+
+from core.history import History
+from knowledge_base import search_from_env
+from rules_miner.rules_store import approved_rules
+
+from .budget import MAX_SEARCH_HIT_CHARS, MAX_TOP_K, apply_budget, truncate_text
+from .lake import shape_pr_record, summarize_pr
+
+
+@contextmanager
+def _provider():
+    # Never expose store paths, credentials or upstream response bodies via MCP.
+    try:
+        yield
+    except Exception:
+        raise RuntimeError("History lookup failed") from None
+
+
+def make_tool_impls(history: History, lookup=None):
+    if lookup is None:
+        lookup = search_from_env(history)
+
+    def resolve(repo):
+        if repo.isascii():
+            matches = [r for r in history.repos if repo.lower() in (r, r.split("/")[1])]
+            if len(matches) == 1:
+                return history.require(matches[0])
+        raise ValueError("Unknown or ambiguous repository. Use list_repos.")
+
+    def list_repos() -> list[dict]:
+        """List configured repositories. Use name (owner/name) for other tools."""
+        items = []
+        for full in sorted(history.repos):
+            org, repo = full.split("/")
+            items.append(dict(org=org, repo=repo, name=full))
+        return apply_budget(items, "Ask the administrator for a narrower REPOS list.")
+
+    def get_pr_record(
+        repo: str, pr_number: int, include_diff: bool = False, diff_offset: int = 0, include_bot_reviews: bool = False
+    ) -> dict:
+        """Fetch a PR. Set include_diff and follow next_diff_offset until null. Bots are summarized by default."""
+        repo = resolve(repo)
+        if type(diff_offset) is not int or diff_offset < 0:
+            return {"error": "invalid_diff_offset"}
+        if type(pr_number) is not int or not 1 <= pr_number < 2**63:
+            return {"error": "invalid_pr_number"}
+        with _provider():
+            record = history.record(repo, pr_number)
+            if record is None:
+                return {"error": "not_found", "repo": repo, "pr_number": pr_number}
+            shaped = shape_pr_record(record, include_diff, diff_offset, include_bot_reviews)
+            return apply_budget(shaped, "Use next_diff_offset or omit diff and bot reviews.")
+
+    def get_repo_rules(repo: str) -> dict:
+        """Get verified and approved review guidance for one repository."""
+        repo = resolve(repo)
+        with _provider():
+            doc = approved_rules(history, repo)
+            if not doc:
+                return {"status": "not_approved"}
+            result = {key: doc[key] for key in ("rules", "generated_at", "rules_hash")}
+            return apply_budget(dict(status="ok", **result), "Review the complete approved document before use.")
+
+    def hits(repo, query, limit):
+        seen = set()
+        for hit in lookup(repo, query, limit)[:limit]:
+            number = hit["pr_number"]
+            if hit["repo"] != repo:
+                raise ValueError("Invalid scope")
+            if number not in seen:
+                seen.add(number)
+                yield hit
+
+    def search_pr_history(query: str, repo: str, top_k: int = 5) -> list[dict]:
+        """Search one repository by meaning. Returns up to ten distinct PRs with excerpts."""
+        repo = resolve(repo)
+        with _provider():
+            results = [
+                dict(hit, text=truncate_text(hit["text"], MAX_SEARCH_HIT_CHARS))
+                for hit in hits(repo, query, max(1, min(top_k, MAX_TOP_K)))
+            ]
+            return apply_budget(results, "Narrow the query or reduce top_k.")
+
+    def get_similar_prs(title: str, files_changed: list[str], repo: str) -> list[dict]:
+        """Find up to five similar PR summaries by title and changed file names."""
+        repo = resolve(repo)
+        query = f"{title}\nFiles changed: {', '.join(files_changed)}"[:4096]
+        with _provider():
+            results = []
+            for hit in hits(repo, query, 20):
+                record = history.record(repo, hit["pr_number"])
+                if record is not None:
+                    results.append(dict(summarize_pr(record), repo=repo, score=hit["score"]))
+                    if len(results) == 5:
+                        break
+            return apply_budget(results, "Use a more specific title.")
+
+    tools = (list_repos, get_pr_record, get_repo_rules, search_pr_history, get_similar_prs)
+    return {tool.__name__: tool for tool in tools}
+
+
+class BearerAuthMiddleware:
+    def __init__(self, app, token: str):
+        if not token or not token.isascii() or not token.isprintable() or " " in token:
+            raise ValueError("Set MCP_BEARER_TOKEN to a non-empty ASCII token without whitespace")
+        self.app = app
+        self.expected = b"Bearer " + token.encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            await receive()
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] == "http":
+            auth = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
+            if len(auth) != 1 or not hmac.compare_digest(auth[0], self.expected):
+                headers = [(b"www-authenticate", b"Bearer")]
+                await send({"type": "http.response.start", "status": 401, "headers": headers})
+                await send({"type": "http.response.body", "body": b"Unauthorized"})
+                return
+        elif scope["type"] != "lifespan":
+            raise RuntimeError("Unsupported ASGI scope")
+        await self.app(scope, receive, send)
+
+
+def create_app(history: History, token: str, lookup=None):
+    from fastmcp import FastMCP
+
+    server = FastMCP("pr-history", strict_input_validation=True, mask_error_details=True)
+    for tool in make_tool_impls(history, lookup).values():
+        server.tool(tool)
+    app = server.http_app(path="/mcp", transport="streamable-http", json_response=True, stateless_http=True)
+    return BearerAuthMiddleware(app, token)
+
+
+def main():
+    try:
+        import uvicorn
+
+        app = create_app(History.from_env(), os.getenv("MCP_BEARER_TOKEN", ""))
+    except ImportError:
+        raise SystemExit("Install the mcp extra to run mcp-server") from None
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    uvicorn.run(app, host=os.getenv("MCP_HOST", "127.0.0.1"), port=int(os.getenv("MCP_PORT", "8000")))
