@@ -10,6 +10,17 @@ These checks cover the 0.1.0 candidate at `8873c1c`. See the [attribution review
 - Helm lint and rendering for filesystem and AWS settings. Terraform formatting, initialization without a backend, validation and four mock plans. Actionlint checked workflow syntax.
 - The dependency audit found no known advisories for all 81 locked runtime packages across platforms, including optional dependencies. This is a point-in-time result. Recheck the target platform and container separately.
 
+## Platform parity checks
+
+The [implementation plan](../superpowers/plans/2026-12-27-platform-parity.md)
+covers updates through `759c5b8`. In the isolated checkout 852 tests passed.
+The disposable pgvector case runs in [hosted CI](https://github.com/the-peretz/PR-History-Collector/actions/workflows/ci.yml).
+The local checks also covered 11 Terraform mock plans, Helm rendering,
+workflow linting, desktop and mobile Chromium navigation, and a simulated
+collection. The Coolify Compose template ran locally with private volumes
+and retained bootstrap state across a restart. This does not verify a live
+proxy, DNS, certificate or provider connection.
+
 ## Before distributing release artifacts
 
 1. Repeat the checks on the release revision. Scan the full Git history and unpacked distributions for secrets, private identifiers, local settings and state. Inspect the source ZIP, wheel and source distribution. Install both Python artifacts in separate environments and check all eight commands and portal resources.

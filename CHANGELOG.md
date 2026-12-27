@@ -7,4 +7,12 @@
 - Manage repositories and jobs through a private portal with local or OIDC authentication.
 - Run locally with Compose or deploy to Kubernetes with Helm and optional AWS infrastructure.
 
+### Platform updates
+
+- Track pending backfills and share active repository scope with scheduled workers and MCP. Shared mode is opt-in.
+- Search across up to 20 authorized repositories and optionally expand review to 40 changed files.
+- Import legacy rules for fresh approval, recognize legacy CI markers and monitor miner failures and spend.
+- Configure Google Workspace access and browse the portal handbook.
+- Deploy the portal on Coolify or configure private AWS DNS, ACM validation and secret synchronization.
+
 Existing deployments should review [migration steps](docs/migration.md), particularly ingestion defaults and separate repository lists.
