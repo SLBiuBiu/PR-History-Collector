@@ -89,7 +89,7 @@ def wired(base_env, monkeypatch, s3, process_globals):
     clients = {"s3": s3, "cloudwatch": cw, "bedrock-agent": agent}
     created: list[str] = []
 
-    def client(name, region_name=None):
+    def client(name, region_name=None, config=None):
         created.append(name)
         if name in clients:
             return clients[name]
@@ -233,7 +233,7 @@ def test_startup_failure_emit_error_is_logged_and_original_error_propagates(wire
 
 
 def _install_boto3(monkeypatch, clients, calls=None, fail_client=None):
-    def client(name, region_name=None):
+    def client(name, region_name=None, config=None):
         if calls is not None:
             calls.append(f"client:{name}")
         if name == fail_client:
@@ -618,7 +618,7 @@ def test_sdk_configuration_failures_hide_raw_values(wired, monkeypatch, caplog, 
     value = "sensitive example"
     monkeypatch.setenv(variable, value)
 
-    def invalid_region(name, region_name):
+    def invalid_region(name, region_name, config):
         raise InvalidRegionError(region_name=region_name)
 
     def invalid_bucket(Bucket, Key):

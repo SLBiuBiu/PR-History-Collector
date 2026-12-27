@@ -76,7 +76,10 @@ Grant object reads and writes, bucket listing to distinguish missing keys,
 and delete access for lock objects. Compatible stores must support conditional
 writes and deletes with ETags. Use only a trusted HTTPS origin for a custom
 endpoint, with HTTP allowed on localhost, 127.0.0.1 or [::1] for development.
-Use dedicated credentials. **Keep collection-only buckets separate from Bedrock
+Use dedicated credentials. The CLI ignores SDK endpoint overrides from AWS
+profiles, `AWS_ENDPOINT_URL` and service-specific environment variables.
+Set `S3_ENDPOINT_URL` explicitly for a compatible store.
+**Keep collection-only buckets separate from Bedrock
 data sources.** Their writes bypass embedding cost tracking.
 
 Managed jobs also need CloudWatch metric publishing and Bedrock ingestion

@@ -25,9 +25,18 @@ def _stop_on_sigterm(signum, frame) -> None:
     raise SystemExit(SIGTERM_EXIT_CODE)
 
 
-def _cloudwatch_client(boto3, region: str):
+def _aws_client(service: str, region: str, **kwargs):
+    import boto3
+    from botocore.config import Config as SDKConfig
+
+    # Only the explicit, validated S3 endpoint may redirect collector traffic.
+    config = SDKConfig(ignore_configured_endpoint_urls=True)
+    return boto3.client(service, region_name=region, config=config, **kwargs)
+
+
+def _cloudwatch_client(region: str):
     try:
-        return boto3.client("cloudwatch", region_name=region), None
+        return _aws_client("cloudwatch", region), None
     except Exception as exc:
         log.error("cloudwatch_client_failed error=%s", type(exc).__name__)
         return None, exc
@@ -102,10 +111,9 @@ def _portable_store(cfg: Config):
 
         return FileStore(cfg.data_dir)
 
-    import boto3
     from providers.storage.s3 import S3Store
 
-    client = boto3.client("s3", region_name=cfg.aws_region, endpoint_url=cfg.s3_endpoint_url)
+    client = _aws_client("s3", cfg.aws_region, endpoint_url=cfg.s3_endpoint_url)
     return S3Store(cfg.s3_bucket, client)
 
 
@@ -137,7 +145,6 @@ def main() -> None:
 
 
 def _managed(cfg: Config | None) -> None:
-    import boto3
     import httpx
 
     from .collector import NAMESPACE, run
@@ -145,7 +152,7 @@ def _managed(cfg: Config | None) -> None:
     from .storage import Storage
 
     logging.basicConfig(stream=sys.stdout, level=logging.INFO, format=LOG_FORMAT)
-    cw, cw_error = _cloudwatch_client(boto3, os.environ.get("AWS_REGION", DEFAULT_AWS_REGION))
+    cw, cw_error = _cloudwatch_client(os.environ.get("AWS_REGION", DEFAULT_AWS_REGION))
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     with ExitStack() as stack:
         try:
@@ -155,8 +162,8 @@ def _managed(cfg: Config | None) -> None:
                 raise cw_error
             http = stack.enter_context(httpx.Client(timeout=30))
             gh = _github_client(cfg, http)
-            s3 = boto3.client("s3", region_name=cfg.aws_region)
-            agent = boto3.client("bedrock-agent", region_name=cfg.aws_region)
+            s3 = _aws_client("s3", cfg.aws_region)
+            agent = _aws_client("bedrock-agent", cfg.aws_region)
             spend_state = SpendState(s3, cfg.s3_bucket)
             seeded_tokens = spend_state.read_pending_tokens()
             guard = SpendGuard(cfg.spend_limit_usd, initial_tokens=seeded_tokens)

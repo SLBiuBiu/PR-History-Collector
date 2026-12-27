@@ -1,6 +1,7 @@
 import json
+from contextlib import closing
 import signal
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import boto3
 import httpx
@@ -71,7 +72,7 @@ def test_s3_collection_only(portable, github, monkeypatch, s3, endpoint):
         monkeypatch.setenv("S3_ENDPOINT_URL", endpoint)
     github.mock(return_value=page_response(_page([_node(1)])))
     cli.main()
-    portable.assert_called_once_with("s3", region_name="us-east-1", endpoint_url=endpoint)
+    portable.assert_called_once_with("s3", region_name="us-east-1", config=ANY, endpoint_url=endpoint)
     assert "kb/org=example/repo=widgets/year=2026/1.md" in s3.objects
     assert not any("spend" in key for key in s3.objects)
 
@@ -141,3 +142,47 @@ def test_service_errors_do_not_leak(caplog):
 def test_disabled_ingestion_ignores_spend_limit(portable, monkeypatch):
     monkeypatch.setenv("SPEND_LIMIT_USD", "unused")
     assert Config.from_env().ingestion_provider == "none"
+
+
+@pytest.mark.parametrize("source", ["global", "service", "profile"])
+@pytest.mark.parametrize("managed", [False, True])
+def test_implicit_endpoints_ignored(portable, monkeypatch, tmp_path, source, managed):
+    monkeypatch.setenv("FULL_BACKFILL", "false")
+    monkeypatch.delenv("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", raising=False)
+    override = "https://override.example.org"
+    profile = tmp_path / "config"
+    profile.write_text(
+        "[default]\nservices = overrides\n[services overrides]\n"
+        f"s3 =\n  endpoint_url = {override}\n"
+        f"cloudwatch =\n  endpoint_url = {override}\n"
+        f"bedrock_agent =\n  endpoint_url = {override}\n"
+        if source == "profile"
+        else "[default]\n"
+    )
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(profile))
+    if source == "global":
+        monkeypatch.setenv("AWS_ENDPOINT_URL", override)
+    if source == "service":
+        for service in ("S3", "CLOUDWATCH", "BEDROCK_AGENT"):
+            monkeypatch.setenv(f"AWS_ENDPOINT_URL_{service}", override)
+    for key, value in S3.items():
+        monkeypatch.setenv(key, value)
+    if managed:
+        monkeypatch.setenv("INGESTION_PROVIDER", "bedrock")
+        for key, value in KB.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr("collector.collector.run", lambda *a, **kw: {"run_failed": False})
+    else:
+        monkeypatch.setattr("providers.jobs.local.LocalWorker.run", lambda *a: {"run_failed": False})
+    session = boto3.Session()
+    urls = {}
+
+    def client(name, **kwargs):
+        with closing(session.client(name, **kwargs)) as sdk:
+            urls[name] = sdk.meta.endpoint_url
+        return portable.return_value
+
+    portable.side_effect = client
+    cli.main()
+    assert set(urls) == ({"cloudwatch", "bedrock-agent", "s3"} if managed else {"s3"})
+    assert all(url.endswith(".amazonaws.com") for url in urls.values())
