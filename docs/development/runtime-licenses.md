@@ -2,7 +2,11 @@
 
 The 0.1.0 candidate locks 81 runtime packages across platforms and extras.
 The table uses the local macOS CPython 3.12 environment for 77 packages.
-Four platform-specific packages require review on Linux or Windows.
+For jeepney, SecretStorage, pywin32 and pywin32-ctypes the inventory uses
+wheel metadata verified against SHA-256 hashes in uv.lock. These packages were
+not installed. The pywin32 wheel for CPython 3.12 on Windows x64 also bundles
+separate license texts for components including Scintilla and adodbapi.
+Review those notices and the actual target-platform files before redistribution.
 For each installed version the first available field is shown in this order
 — License-Expression, license classifier names, then License.
 
@@ -54,7 +58,7 @@ packages and deployment dependencies separately. Follow the
 | jaraco-classes | 3.4.0 | MIT License |
 | jaraco-context | 6.1.2 | MIT |
 | jaraco-functools | 4.6.0 | MIT |
-| jeepney | 0.9.0 | Pending (linux) |
+| jeepney | 0.9.0 | MIT |
 | jmespath | 1.1.0 | MIT License |
 | joserfc | 1.8.0 | BSD License |
 | jsonref | 1.1.0 | MIT |
@@ -84,15 +88,15 @@ packages and deployment dependencies separately. Follow the
 | python-dateutil | 4.0.0 | BSD-3-Clause |
 | python-dotenv | 1.2.5 | BSD-3-Clause |
 | python-multipart | 0.0.37 | Apache-2.0 |
-| pywin32 | 312 | Pending (win32) |
-| pywin32-ctypes | 0.2.3 | Pending (win32) |
+| pywin32 | 312 | Python Software Foundation License |
+| pywin32-ctypes | 0.2.3 | BSD-3-Clause |
 | pyyaml | 6.0.5 | MIT License |
 | referencing | 0.37.0 | MIT |
 | rich | 15.0.0 | MIT License |
 | rich-rst | 2.2.0 | MIT |
 | rpds-py | 2026.6.3 | MIT |
 | s3transfer | 0.19.5 | Apache Software License |
-| secretstorage | 3.5.0 | Pending (linux) |
+| secretstorage | 3.5.0 | BSD-3-Clause |
 | sse-starlette | 4.0.3 | BSD-3-Clause |
 | starlette | 1.11.2 | BSD-3-Clause |
 | typing-extensions | 4.16.0 | PSF-2.0 |

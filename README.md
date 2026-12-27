@@ -7,7 +7,7 @@ A GitHub App and local disk are enough to collect history.
 Optional tools search similar changes, propose review rules backed by earlier PRs
 and post a nonblocking checklist from rules you approve.
 
-**Local release candidate.** Publication is blocked pending
+**[Local release candidate](docs/development/validation.md).** Publication is blocked pending
 [redistribution review](docs/development/attribution.md) and owner authorization.
 
 ![Portal overview showing a selected repository, run controls and recent activity with synthetic data](docs/images/dashboard.png)

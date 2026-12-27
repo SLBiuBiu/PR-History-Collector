@@ -1,0 +1,17 @@
+# Local release validation for 0.1.0
+
+This record covers the local release candidate. See the [attribution review](attribution.md) for publication blockers. The [contributor guide](../../CONTRIBUTING.md) explains how to run checks.
+
+## Tested locally
+
+- Python 3.12 with all extras, Ruff and the full test suite with an empty disposable PostgreSQL 18 database and pgvector. The database test uses synthetic documents and embeddings. Starlette reported a deprecation warning for its HTTPX test client.
+- Synthetic GitHub history, model responses, storage failures, worker recovery, indexing and scoped retrieval. The advisor reused a completed review when the PR and approved guidance stayed the same.
+- Chromium on desktop and mobile layouts with a simulated worker. The Compose smoke test used temporary volumes and checked first login, session and repository persistence after restart, non-root execution, optional database and MCP health, and rejection of unauthenticated MCP requests.
+- Helm lint and rendering for filesystem and AWS settings. Terraform formatting, initialization without a backend, validation and four mock plans. Actionlint checked workflow syntax.
+- The dependency audit found no known advisories for all 81 locked runtime packages across platforms, including optional dependencies. This is a point-in-time result. Recheck the target platform and container separately.
+
+## Before sharing
+
+1. Repeat the checks on the release revision. Scan the full Git history and unpacked distributions for secrets, private identifiers, local settings and state. Inspect the source ZIP, wheel and source distribution. Install both Python artifacts in separate environments and check all eight commands and portal resources.
+2. Resolve redistribution rights and notices, choose a private security reporting channel and obtain explicit publication authorization.
+3. Verify hosted CI and live integrations in an authorized test environment. GitHub App permissions, OIDC, real model endpoints, AWS billing and IAM, and cluster scheduling and persistence have not been exercised live. Keep paid features disabled until their access and costs have been reviewed.
