@@ -6,6 +6,28 @@ is required. S3 storage and Amazon Bedrock ingestion are optional.
 
 **Publication is blocked** pending [redistribution and attribution review](docs/development/attribution.md).
 
+## Run the private portal
+
+From a fresh checkout with Docker Compose, run the following commands.
+
+```sh
+umask 077
+cp .env.example .env
+docker compose up -d
+docker compose ps
+```
+
+Once `portal` is healthy, retrieve the one-time setup secret in a private terminal.
+
+```sh
+docker compose exec -T portal cat /state/private/bootstrap.secret
+```
+
+Open [the console](http://127.0.0.1:8080/) and create the first administrator.
+The portal deletes the generated secret on success. Add a repository and
+configure providers before starting a job. See the [Compose guide](deploy/docker/README.md)
+for secret mounts, persistence and optional pgvector and MCP services.
+
 ## Check the collector
 
 Use uv and Python 3.12 from the repository root. The initial sync needs network

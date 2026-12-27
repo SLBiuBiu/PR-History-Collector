@@ -1,0 +1,91 @@
+x-build: &build
+  context: .
+  dockerfile: deploy/docker/Dockerfile
+
+services:
+  portal:
+    build: *build
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-8080}:8080"
+    volumes:
+      - state:/state
+      - history:/history
+    environment:
+      PORTAL_HOST: 0.0.0.0
+      PORTAL_PORT: "8080"
+      PORTAL_ORIGIN: http://127.0.0.1:${PORTAL_PORT:-8080}
+      PORTAL_STATE_DIR: /state/private
+      STORAGE_PROVIDER: filesystem
+      DATA_DIR: /history/private
+      GITHUB_APP_ID:
+      GITHUB_INSTALLATION_ID:
+      GITHUB_PRIVATE_KEY_PEM:
+      SINCE_MONTHS:
+      AI_PROVIDER:
+      AI_MODEL:
+      AI_BUDGET_USD:
+      AI_INPUT_USD_PER_MILLION:
+      AI_OUTPUT_USD_PER_MILLION:
+      OPENAI_BASE_URL:
+      OPENAI_API_KEY:
+      OLLAMA_BASE_URL:
+      VECTOR_PROVIDER:
+      EMBEDDING_PROVIDER:
+      EMBEDDING_MODEL:
+      EMBEDDING_DIMENSIONS:
+      EMBEDDING_BUDGET_USD:
+      EMBEDDING_INPUT_USD_PER_MILLION:
+      PGVECTOR_DSN:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    profiles: [pgvector]
+    image: pgvector/pgvector:pg18
+    volumes:
+      - database:/var/lib/postgresql
+    environment:
+      POSTGRES_DB: pr_history
+      POSTGRES_PASSWORD:
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "pr_history"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mcp:
+    profiles: [mcp]
+    build: *build
+    command: ["mcp-server"]
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8000}:8000"
+    volumes:
+      - history:/history:ro
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8000"
+      REPOS:
+      MCP_BEARER_TOKEN:
+      STORAGE_PROVIDER: filesystem
+      DATA_DIR: /history/private
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client
+          conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=3)
+          conn.request("GET", "/mcp")
+          raise SystemExit(conn.getresponse().status != 401)
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  state:
+  history:
+  database:

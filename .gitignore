@@ -18,3 +18,4 @@ build/
 /data/
 
 /.portal/
+/docker-compose.override.yml
