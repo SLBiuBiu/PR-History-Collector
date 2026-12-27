@@ -1,0 +1,32 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+from collector.run_lock import acquire_collector_lock, release_collector_lock
+from core.storage import repository_lock_key
+
+
+class S3Store:
+    def __init__(self, bucket: str, client):
+        self.bucket = bucket
+        self.client = client
+
+    def read(self, key: str) -> bytes | None:
+        try:
+            obj = self.client.get_object(Bucket=self.bucket, Key=key)
+        except self.client.exceptions.NoSuchKey:
+            return None
+        return obj["Body"].read()
+
+    def write(self, key: str, data: bytes, content_type: str) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+
+    @contextmanager
+    def lease(self, org: str, repo: str, run_id: str) -> Iterator[bool]:
+        key = repository_lock_key(org, repo)
+        etag = acquire_collector_lock(self.client, self.bucket, run_id, datetime.now(UTC), key=key)
+        try:
+            yield etag is not None
+        finally:
+            if etag is not None:
+                release_collector_lock(self.client, self.bucket, etag, key=key)
