@@ -31,6 +31,53 @@ subject IDs without spaces in `OIDC_ADMIN_SUBJECTS` and `OIDC_READER_SUBJECTS`.
 Unknown subjects are denied. Admin wins on overlap. Use `PORTAL_AUTH=oidc`
 to disable local login and setup. The default is `local`.
 
+## Google Workspace login
+
+Enable this mode only if every account in one Workspace domain may read all
+configured repositories. Register a web client with the callback URL
+`https://history.example.org/auth/callback`. For example, set these variables
+in the portal process or the environment used by Docker Compose.
+
+```sh
+export PORTAL_ORIGIN=https://history.example.org
+export OIDC_ISSUER=https://accounts.google.com
+export OIDC_CLIENT_ID=example.apps.googleusercontent.com
+export OIDC_GOOGLE_WORKSPACE_DOMAIN=example.org
+export OIDC_ADMIN_EMAILS=operator@example.org,backup@example.org
+```
+
+Supply `OIDC_CLIENT_SECRET` through the portal environment. A directly run
+portal also supports `OIDC_CLIENT_SECRET_FILE`. Recreate the Compose portal
+with `docker compose up -d --force-recreate portal`. Keep the loopback port
+behind your private proxy. In Helm use the equivalent values below and put
+`OIDC_CLIENT_SECRET` in the named Kubernetes Secret.
+
+```yaml
+portal:
+  origin: https://history.example.org
+  existingSecret: portal-login
+  oidc:
+    OIDC_ISSUER: https://accounts.google.com
+    OIDC_CLIENT_ID: example.apps.googleusercontent.com
+    OIDC_GOOGLE_WORKSPACE_DOMAIN: example.org
+    OIDC_ADMIN_EMAILS: operator@example.org,backup@example.org
+```
+
+Choose **Sign in with OpenID Connect**. The portal requests `openid email`
+and checks the signed ID token. Both the hosted domain (`hd`) and the verified
+email domain must match the configured domain exactly, ignoring ASCII case.
+Missing claims, subdomains and personal accounts fail. Only explicit email
+matches receive admin access. All other matching accounts are readers.
+An empty admin list grants no Workspace administrators. Subject allowlists
+are ignored in this mode. Remove both Workspace settings to return to subject
+allowlists. Sessions do not cross between modes.
+
+Test both roles before setting `PORTAL_AUTH=oidc` or Helm `portal.auth: oidc`.
+Remove admins before reassigning their addresses and restart the portal to
+apply role changes. Existing sessions check the configured role on each
+request. Google membership is checked at sign-in and sessions can last eight
+hours.
+
 ## Using the console
 
 Open http://127.0.0.1:8080/ on the host, or visit your private HTTPS
@@ -58,7 +105,8 @@ before leaving a shared device.
    for the full catalog or select **Approved only** to filter it. Approval applies to
    the entire displayed hash. If the candidate changed, refresh and review
    the replacement before approving.
-5. Check **Help** for cost coverage, indexing and recovery. Readers can
+5. Open **Help** for the operator handbook. Bookmark a chapter such as
+   `/#help-recovery` or `/#help-health`. Readers can
    inspect repository and job data. Administrators can also use **Audit**
    to review recent portal changes and job requests.
 6. On **Runs**, expand a stored record for token counts, timing and recorded

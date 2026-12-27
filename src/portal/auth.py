@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import os
+import re
 import secrets
 from pathlib import Path
 from threading import Lock
@@ -56,7 +57,7 @@ def current(request: Request):
         ).fetchone()
     if row and (
         (row["source"] == "local" and auth.local)
-        or (auth.issuer and row["source"] == auth.issuer and auth.role(row["username"]) == row["role"])
+        or (auth.issuer and row["source"] == auth.source and auth.role(row["username"]) == row["role"])
     ):
         return row
 
@@ -95,6 +96,21 @@ class Auth:
         self.local = os.getenv("PORTAL_AUTH", "local") == "local"
         self.issuer = os.getenv("OIDC_ISSUER", "")
         self.client = os.getenv("OIDC_CLIENT_ID", "")
+        self.domain = os.getenv("OIDC_GOOGLE_WORKSPACE_DOMAIN", "").strip().lower()
+        self.admins = {item.strip().lower() for item in os.getenv("OIDC_ADMIN_EMAILS", "").split(",") if item.strip()}
+        self.source = self.issuer
+        if self.domain:
+            if self.issuer != "https://accounts.google.com":
+                raise RuntimeError("Workspace requires OIDC_ISSUER=https://accounts.google.com")
+            if not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in self.domain.split(".")
+            ):
+                raise RuntimeError("Invalid OIDC_GOOGLE_WORKSPACE_DOMAIN")
+            if any(not self.workspace_email(email) for email in self.admins):
+                raise RuntimeError("Check OIDC_ADMIN_EMAILS against the Workspace domain")
+            self.source = f"workspace:{self.domain}:{self.client}"
+        elif self.admins:
+            raise RuntimeError("OIDC_ADMIN_EMAILS requires OIDC_GOOGLE_WORKSPACE_DOMAIN")
         self.pending = {}
         self.lock = Lock()
         if self.issuer:
@@ -120,7 +136,18 @@ class Auth:
             if len(self.initial) < 16:
                 raise RuntimeError("Use at least 16 characters for PORTAL_BOOTSTRAP_SECRET")
 
+    def workspace_email(self, email):
+        return (
+            isinstance(email, str)
+            and email.isascii()
+            and re.fullmatch(r"[^@\s]+@" + re.escape(self.domain), email.lower()) is not None
+        )
+
     def role(self, subject):
+        if self.domain:
+            if self.workspace_email(subject):
+                return "admin" if subject in self.admins else "reader"
+            return None
         for role in ("admin", "reader"):
             if subject in os.getenv(f"OIDC_{role.upper()}_SUBJECTS", "").split(",") and subject:
                 return role
@@ -217,7 +244,7 @@ class Auth:
         query = urlencode(
             dict(
                 client_id=self.client,
-                scope="openid",
+                scope="openid email" if self.domain else "openid",
                 response_type="code",
                 redirect_uri=self.origin + "/auth/callback",
                 nonce=nonce,
@@ -261,7 +288,20 @@ class Auth:
                 issuer=self.issuer,
                 options={"require": ["exp", "iat", "sub", "nonce"]},
             )
-            role = self.role(claims["sub"])
+            username = claims["sub"]
+            if self.domain:
+                hosted_domain = claims.get("hd")
+                if (
+                    claims.get("email_verified") is not True
+                    or not isinstance(hosted_domain, str)
+                    or not hosted_domain.isascii()
+                    or hosted_domain.lower() != self.domain
+                ):
+                    raise ValueError
+                if not self.workspace_email(claims.get("email")):
+                    raise ValueError
+                username = claims["email"].lower()
+            role = self.role(username)
             if (
                 not role
                 or claims["nonce"] != nonce
@@ -275,5 +315,5 @@ class Auth:
             raise denied from None
         response = RedirectResponse("/", 303)
         response.delete_cookie("oidc")
-        self.issue(response, claims["sub"], role, self.issuer)
+        self.issue(response, username, role, self.source)
         return response

@@ -144,7 +144,18 @@ async function showCost() {
 async function navigate() {
   if ($("#shell").hidden) return;
   const links = [...document.querySelectorAll("nav a")];
-  const current = links.find(link => !link.hidden && link.hash === location.hash) || links[0];
+  const chapters = [...document.querySelectorAll("#chapters a")];
+  const chapter = chapters.find(link => link.hash === location.hash);
+  const route = chapter ? "#help" : location.hash;
+  const current = links.find(link => !link.hidden && link.hash === route) || links[0];
+  if (current.hash === "#help") {
+    for (const link of chapters) {
+      const selected = link === (chapter || chapters[0]);
+      $(link.hash).hidden = !selected;
+      if (selected) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
   for (const link of links) {
     $(link.hash).hidden = link !== current;
     if (link === current) link.setAttribute("aria-current", "page");

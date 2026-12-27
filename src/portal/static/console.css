@@ -153,3 +153,17 @@ dialog::backdrop { background: #091e2b99; }
   time { order: 2; }
   input, select { font-size: 16px; }
 }
+#chapters {
+  display: grid; gap: 6px; margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+}
+#chapters a {
+  display: flex; align-items: center; min-height: 44px; padding: 8px 12px;
+  border-radius: 8px; font-size: 14px; text-decoration: none; background: #f3f6f8;
+}
+#chapters a:hover { text-decoration: underline; }
+#chapters [aria-current] { background: var(--teal); color: white; }
+#help p { max-width: 75ch; line-height: 1.7; }
+@media (max-width: 670px) {
+  #chapters { grid-template-columns: repeat(2, 1fr); }
+}

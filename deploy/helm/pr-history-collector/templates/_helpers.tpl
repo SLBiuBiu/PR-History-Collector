@@ -56,7 +56,7 @@ securityContext:
 {{- end }}
 {{- end }}
 {{- range $key, $_ := .Values.portal.oidc }}
-{{- if not (has $key (list "OIDC_ISSUER" "OIDC_CLIENT_ID" "OIDC_ADMIN_SUBJECTS" "OIDC_READER_SUBJECTS")) }}
+{{- if not (has $key (list "OIDC_ISSUER" "OIDC_CLIENT_ID" "OIDC_ADMIN_SUBJECTS" "OIDC_READER_SUBJECTS" "OIDC_GOOGLE_WORKSPACE_DOMAIN" "OIDC_ADMIN_EMAILS")) }}
 {{- fail "Invalid OIDC setting" }}
 {{- end }}
 {{- end }}

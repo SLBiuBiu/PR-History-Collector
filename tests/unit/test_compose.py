@@ -20,6 +20,9 @@ def test_compose_service_boundaries():
     assert "history:/history" in services["portal"]["volumes"]
     assert "state:/state" in services["portal"]["volumes"]
     for credential, owner in [
+        ("OIDC_GOOGLE_WORKSPACE_DOMAIN", "portal"),
+        ("OIDC_ADMIN_EMAILS", "portal"),
+        ("OIDC_CLIENT_SECRET", "portal"),
         ("GITHUB_PRIVATE_KEY_PEM", "portal"),
         ("OPENAI_API_KEY", "portal"),
         ("GATEWAY_API_KEY", "portal"),

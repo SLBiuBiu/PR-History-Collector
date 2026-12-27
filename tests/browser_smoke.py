@@ -50,7 +50,18 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
                     if key == "costs":
                         page.locator("#expenses strong").first.wait_for()
                     if key == "repositories":
-                        page.get_by_text("0 PRs", exact=True).first.wait_for()
+                        for label in ("0 PRs · Rules ", "Collection · No runs", "Mining · No runs"):
+                            page.locator("#list").get_by_text(label).first.wait_for()
+                    if key == "help":
+                        page.wait_for_selector("#help-architecture")
+                        page.set_viewport_size({"width": 375, "height": 800})
+                        for topic in ("mining", "mcp", "recovery", "health"):
+                            page.click('#chapters a[href="#help-' + topic + '"]')
+                            page.wait_for_selector("#help-" + topic)
+                            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                        page.go_back()
+                        page.wait_for_selector("#help-recovery")
+                        page.set_viewport_size({"width": 1360, "height": 900})
                     print(key, "ok")
                 assert not errors, errors
             finally:

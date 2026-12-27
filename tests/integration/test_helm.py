@@ -203,3 +203,17 @@ def test_legacy_ci_marker_reaches_workers_only():
     ]:
         (container,) = spec["template"]["spec"]["containers"]
         assert {"name": key, "value": marker} in container["env"]
+
+
+def test_workspace_portal():
+    settings = dict(
+        OIDC_GOOGLE_WORKSPACE_DOMAIN="example.org",
+        OIDC_ADMIN_EMAILS="admin@example.org",
+        OIDC_ISSUER="https://accounts.google.com",
+        OIDC_CLIENT_ID="client",
+    )
+    docs = render(portal=dict(oidc=settings, auth="oidc", origin="https://portal.example.org", existingSecret="login"))
+    env = docs["demo-portalDeployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    by_name = {item["name"]: item for item in env}
+    assert all(by_name[key]["value"] == value for key, value in settings.items())
+    assert by_name["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"]["name"] == "login"

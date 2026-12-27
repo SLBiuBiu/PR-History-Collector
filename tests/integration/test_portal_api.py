@@ -133,8 +133,9 @@ def test_rules(state, monkeypatch):
         assert c.get(RULES).status_code == 404
 
 
-def test_oidc(state, monkeypatch, respx_mock, test_private_key):
-    issuer = "https://id.example.org"
+@pytest.fixture
+def oidc_login(state, monkeypatch, respx_mock, test_private_key):
+    issuer = "https://accounts.google.com"
     monkeypatch.setenv("OIDC_ISSUER", issuer)
     monkeypatch.setenv("OIDC_CLIENT_ID", "client")
     monkeypatch.setenv("OIDC_READER_SUBJECTS", "reader")
@@ -152,26 +153,73 @@ def test_oidc(state, monkeypatch, respx_mock, test_private_key):
     )
     public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
     respx_mock.get(issuer + "/keys").respond(json={"keys": [dict(public, kid="one")]})
+
+    def login(c, *, workspace=False, **overrides):
+        auth = c.get("/auth/login")
+        query = parse_qs(urlsplit(auth.headers["location"]).query)
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["scope"] == ["openid email" if workspace else "openid"]
+        now = int(time.time())
+        claims = dict(iss=issuer, sub="reader", aud="client", iat=now, exp=now + 60, nonce=query["nonce"][0])
+        claims.update(overrides)
+        token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "one"})
+        respx_mock.post(issuer + "/token").respond(json={"id_token": token})
+        params = dict(code="synthetic", state=query["state"][0])
+        cb = c.get("/auth/callback", params=params)
+        assert c.get("/auth/callback", params=params).status_code == 403
+        return cb.status_code
+
+    return login
+
+
+def test_workspace(oidc_login, monkeypatch):
+    monkeypatch.setenv("OIDC_GOOGLE_WORKSPACE_DOMAIN", "Example.org")
+    monkeypatch.setenv("OIDC_ADMIN_EMAILS", "other@example.org, Admin@example.org")
+    verified = dict(email="admin@EXAMPLE.ORG", hd="example.org", email_verified=True)
     with TestClient(create_app(), base_url="https://testserver", follow_redirects=False) as c:
-        for subject in ("unknown", "wrong-nonce", "reader"):
-            auth = c.get("/auth/login")
-            query = parse_qs(urlsplit(auth.headers["location"]).query)
-            assert query["code_challenge_method"] == ["S256"]
-            now = int(time.time())
-            claims = dict(
-                iss=issuer,
-                sub="reader" if subject == "wrong-nonce" else subject,
-                aud="client",
-                iat=now,
-                exp=now + 60,
-                nonce=query["nonce"][0] if subject != "wrong-nonce" else "invalid",
-            )
-            token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "one"})
-            respx_mock.post(issuer + "/token").respond(json={"id_token": token})
-            params = dict(code="synthetic", state=query["state"][0])
-            cb = c.get("/auth/callback", params=params)
-            assert cb.status_code == (403 if subject != "reader" else 303)
-            assert c.get("/auth/callback", params=params).status_code == 403
+        assert oidc_login(c, workspace=True) == 403
+        for invalid in [
+            dict(email_verified=False),
+            dict(email_verified="true"),
+            dict(email_verified=1),
+            dict(hd=None),
+            dict(hd="sub.example.org"),
+            dict(hd="example.org.evil"),
+            dict(email=None),
+            dict(email="@example.org"),
+            dict(email="admin@other.org"),
+            dict(iss="https://other.org"),
+            dict(nonce="wrong"),
+        ]:
+            assert oidc_login(c, workspace=True, **(verified | invalid)) == 403
+            assert c.get("/api/session").json()["role"] is None
+        assert oidc_login(c, workspace=True, **(verified | dict(email="user@example.org"))) == 303
+        assert c.get("/api/session").json()["role"] == "reader"
+        assert oidc_login(c, workspace=True, **verified) == 303
+        session = c.get("/api/session").json()
+        assert session["role"] == "admin" and session["username"] == "admin@example.org"
+        cookie = c.cookies.get("portal")
+    monkeypatch.delenv("OIDC_GOOGLE_WORKSPACE_DOMAIN")
+    monkeypatch.delenv("OIDC_ADMIN_EMAILS")
+    monkeypatch.setenv("OIDC_ADMIN_SUBJECTS", "admin@example.org")
+    with TestClient(create_app(), base_url="https://testserver") as c:
+        c.cookies.set("portal", cookie)
+        assert c.get("/api/session").json()["role"] is None
+
+
+def test_workspace_issuer(oidc_login, monkeypatch):
+    monkeypatch.setenv("OIDC_GOOGLE_WORKSPACE_DOMAIN", "example.org")
+    for issuer in ("", "https://accounts.google.com.evil", "https://accounts.google.com/"):
+        monkeypatch.setenv("OIDC_ISSUER", issuer)
+        with pytest.raises(RuntimeError):
+            create_app()
+
+
+def test_oidc(oidc_login):
+    with TestClient(create_app(), base_url="https://testserver", follow_redirects=False) as c:
+        assert oidc_login(c, sub="unknown") == 403
+        assert oidc_login(c, nonce="invalid") == 403
+        assert oidc_login(c) == 303
         session = c.get("/api/session").json()
         assert session["role"] == "reader"
         assert c.get("/api/audit").status_code == 403

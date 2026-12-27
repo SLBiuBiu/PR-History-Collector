@@ -108,12 +108,71 @@
       </form>
     </section>
     <section id="help" hidden>
-      <article><h2>Collect pull requests</h2><p>Set the GitHub App and installation IDs in <a href="#providers">Providers</a>. Mount the private key using GITHUB_PRIVATE_KEY_PEM_FILE or set GITHUB_PRIVATE_KEY_PEM on the server. Restart after environment changes. Readiness checks do not contact providers.</p>
-      <p>Add an owner/name in <a href="#repositories">Repositories</a>. Choose Collect on <a href="#overview">Overview</a> to update history. Backfill scans all merged pull requests, ignores the history window and may increase embedding costs. Check your budget first.</p></article>
-      <article><h2>Review and index</h2><p>Enable mining on the repository and configure an AI model. Run Mine rules and inspect every recommendation and its PRs in <a href="#rules">Rules</a> before approving the set.</p>
-      <p>For pgvector, configure embeddings and the server DSN, initialize the shared schema and run Index. Use the CLI for whole-source Bedrock reconciliation.</p></article>
-      <article><h2>Cost scope</h2><p>The overview sums available managed ingestion embedding estimates in USD for stored runs entirely within configured repositories. It excludes model calls and other charges. An unavailable estimate does not imply zero spend.</p></article>
-      <article><h2>Recover a failed run</h2><p>One job can run at a time, for up to an hour. Check run details, provider settings, budgets, repository locks and checkpoints before retrying. Interrupted jobs may still be finishing writes. Never remove worker.lock to clear a busy state.</p></article>
+      <article>
+        <h2>Operator handbook</h2>
+        <div id="chapters">
+          <a href="#help-architecture">Architecture</a>
+          <a href="#help-setup">First setup</a>
+          <a href="#help-collection">Collection and indexing</a>
+          <a href="#help-mining">Mining and approval</a>
+          <a href="#help-mcp">MCP and advisor</a>
+          <a href="#help-costs">Costs</a>
+          <a href="#help-recovery">Recovery</a>
+          <a href="#help-deployment">Deployment</a>
+          <a href="#help-rotation">Secret rotation</a>
+          <a href="#help-health">Health checks</a>
+        </div>
+      </article>
+      <article id="help-architecture">
+        <h2>Architecture</h2>
+        <p>The portal keeps users, sessions, settings and job state in SQLite. Workers write pull requests, rule sets and run records to a separate history directory or S3 bucket. Back up both stores.</p>
+        <p>The optional MCP server reads history for clients and the review advisor. Vector search needs an index. You can retrieve individual PRs and approved rules without one.</p>
+      </article>
+      <article id="help-setup">
+        <h2>First setup</h2>
+        <p>Install a GitHub App on the repositories you want to collect. Set the App and installation IDs in <a href="#providers">Providers</a>. Mount the private key using <code>GITHUB_PRIVATE_KEY_PEM_FILE</code> or set <code>GITHUB_PRIVATE_KEY_PEM</code> on the server. Restart after environment changes.</p>
+        <p>Add an owner/name in <a href="#repositories">Repositories</a>. Select access verification before saving to check the installation. Readers can inspect data. Ask an administrator to change settings or launch jobs.</p>
+      </article>
+      <article id="help-collection">
+        <h2>Collection and indexing</h2>
+        <p>Choose a repository and Collect on <a href="#overview">Overview</a>. Check the PR count in <a href="#repositories">Repositories</a> after the job finishes. Backfill scans all merged pull requests, ignores the history window and may increase embedding costs.</p>
+        <p>For pgvector, configure embeddings and the server DSN, initialize the shared schema and run Index. Use the CLI for whole-source Bedrock reconciliation.</p>
+      </article>
+      <article id="help-mining">
+        <h2>Mining and approval</h2>
+        <p>Enable mining on the repository. Configure an AI model and budget in <a href="#providers">Providers</a>. Confirm that you can send review data to that provider, then run Mine rules and enter the repository name.</p>
+        <p>Open <a href="#rules">Rules</a> and compare each recommendation with the linked PRs. Check for sensitive information before approving the entire set. If the hash changes, review the replacement before approving.</p>
+      </article>
+      <article id="help-mcp">
+        <h2>MCP and advisor</h2>
+        <p>Set <code>REPOS</code> on the MCP server. Every bearer token holder can read every listed repository. Connect to <code>/mcp</code> and check <code>list_repos</code> and <code>get_repo_rules</code> before enabling the advisor.</p>
+        <p>For a GitHub Actions checklist, configure <code>MCP_URL</code> with the private HTTPS endpoint and store <code>MCP_BEARER_TOKEN</code> as an Actions secret. Use the review advisor workflow from the trusted default branch. Keep privileged jobs isolated from PR code. Treat AI findings as suggestions for human review.</p>
+      </article>
+      <article id="help-costs">
+        <h2>Costs</h2>
+        <p>Set model rates per million tokens and USD budgets before starting paid jobs. Check the token counts in <a href="#runs">Runs</a> and stored estimates in <a href="#costs">Costs</a>.</p>
+        <p>Overview sums available managed ingestion embedding estimates for stored runs entirely within configured repositories. It excludes model calls and other charges. Check provider billing when estimates are missing.</p>
+      </article>
+      <article id="help-recovery">
+        <h2>Recovery</h2>
+        <p>After a disconnect, refresh <a href="#runs">Runs</a> before resubmitting. The portal runs one job at a time for up to an hour. Check provider settings, budgets and checkpoints before retrying the failed stage.</p>
+        <p>Interrupted workers may still be writing. Never remove <code>worker.lock</code> to clear a busy state. Stop the portal and workers before restoring a consistent backup of state and history.</p>
+      </article>
+      <article id="help-deployment">
+        <h2>Deployment</h2>
+        <p>Start locally with <code>docker compose up portal</code>. Keep the state and history volumes across upgrades. For Kubernetes, install the Helm chart with persistent portal state and storage shared with worker Jobs.</p>
+        <p>Use one portal process per state directory. For remote access, use a private TLS proxy and set <code>PORTAL_ORIGIN</code> to the exact HTTPS origin. Verify OIDC admin access before disabling local login.</p>
+      </article>
+      <article id="help-rotation">
+        <h2>Secret rotation</h2>
+        <p>Issue a replacement key and update the mounted secret or deployment environment. Recreate affected containers and check a small operation with the new key before revoking the old one.</p>
+        <p>Coordinate MCP token replacement with every client and the Actions secret. Test a fresh sign-in after OIDC rotation. Existing sessions can last eight hours.</p>
+      </article>
+      <article id="help-health">
+        <h2>Health checks</h2>
+        <p>Probe <code>GET /healthz</code> on the portal and authenticated <code>GET /health</code> on MCP. These checks establish process availability. Check credentials in <a href="#providers">Providers</a> and verify repository access separately.</p>
+        <p>After deployment, inspect the latest successful collection and mining times in <a href="#repositories">Repositories</a>. Investigate stale records in <a href="#runs">Runs</a>.</p>
+      </article>
     </section>
   </main>
 </div>
