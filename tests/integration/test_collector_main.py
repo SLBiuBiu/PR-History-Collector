@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import traceback
 import types
 from pathlib import Path
 
@@ -577,11 +578,34 @@ def test_activation_failure_does_not_fail_job_or_stop_later_repos(wired, monkeyp
 
 @pytest.mark.parametrize("variable", ["SPEND_LIMIT_USD", "GITHUB_INSTALLATION_ID", "REPOS", "KB_ID"])
 def test_invalid_config_never_reports_raw_values(wired, monkeypatch, caplog, variable):
-    import traceback
-
     value = "REPLACE_sensitive_example"
     monkeypatch.setenv(variable, value)
     with pytest.raises(ConfigError, match=variable) as exc:
         entry.main()
     assert value not in caplog.text
     assert value not in "".join(traceback.format_exception(exc.value))
+
+
+def test_malformed_lake_entry_does_not_expose_raw_values(wired, monkeypatch, caplog):
+    monkeypatch.delenv("REPOS")
+    value = "sensitive_example"
+    wired.s3.objects[REPOS_CONFIG_KEY] = json.dumps({"repos": [{"added_by": value}]}).encode()
+    with pytest.raises(ConfigError) as exc:
+        entry.main()
+    assert REPOS_CONFIG_KEY in str(exc.value)
+    assert REPOS_CONFIG_KEY in caplog.text
+    assert value not in caplog.text
+    assert value not in "".join(traceback.format_exception(exc.value))
+    assert wired.cw.metrics == {"RunFailed": 1.0}
+
+
+def test_backfill_activation_does_not_log_malformed_entry(wired, monkeypatch, caplog):
+    monkeypatch.setenv("FULL_BACKFILL", "true")
+    monkeypatch.setenv("REPOS", "example/widgets")
+    value = "sensitive_example"
+    wired.s3.objects[REPOS_CONFIG_KEY] = json.dumps({"repos": [{"added_by": value}]}).encode()
+    _run_patch(monkeypatch, CapturingRun(result={"run_failed": False, "halted": False}))
+    entry.main()
+    assert "repo_activation_failed repo=example/widgets" in caplog.text
+    assert value not in caplog.text
+    assert _last_record(wired.s3)["status"] == "succeeded"

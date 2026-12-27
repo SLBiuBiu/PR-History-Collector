@@ -93,7 +93,10 @@ def main() -> None:
             seeded_tokens = spend_state.read_pending_tokens()
             guard = SpendGuard(cfg.spend_limit_usd, initial_tokens=seeded_tokens)
             if cfg.repos_from_lake:
-                entries, _ = load_repo_config(s3, cfg.s3_bucket)
+                try:
+                    entries, _ = load_repo_config(s3, cfg.s3_bucket)
+                except ConfigError:
+                    raise ConfigError(f"Invalid or missing repository configuration in {REPOS_CONFIG_KEY}") from None
                 cfg.repos = [e.full_name for e in entries if e.state == "active"]
                 if not cfg.repos:
                     raise ConfigError(f"no active repos in {REPOS_CONFIG_KEY}")
@@ -152,7 +155,7 @@ def main() -> None:
                         if not set_repo_state(s3, cfg.s3_bucket, org, repo, "active", now_iso):
                             log.warning("backfill_repo_not_in_list repo=%s", full_name)
                     except Exception as exc:
-                        log.error("repo_activation_failed repo=%s error=%s: %s", full_name, type(exc).__name__, exc)
+                        log.error("repo_activation_failed repo=%s error=%s", full_name, type(exc).__name__)
         finally:
             release_collector_lock(s3, cfg.s3_bucket, lock_etag)
     print(json.dumps(summary))
