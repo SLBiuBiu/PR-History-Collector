@@ -67,20 +67,40 @@ def test_rules_approval_and_tampering(setup):
 @pytest.mark.parametrize(
     "failure", [RuntimeError(), reply([dict(RULE, pr_numbers=[77])]), reply({}), KeyboardInterrupt()]
 )
-def test_rules_partial_failure_and_restart(setup, monkeypatch, failure):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse):
+    records = History.records
+
+    def ordered(history, repo):
+        return iter(sorted(records(history, repo), key=lambda pr: pr["number"], reverse=reverse))
+
+    monkeypatch.setattr(History, "records", ordered)
     h, factory = setup
     __main__.main(MINE)
     previous = [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     monkeypatch.setenv("MINER_BATCH_SIZE", "2")
     model = factory.return_value
-    model.generate.side_effect = [reply([dict(RULE, pr_numbers=[1, 2])]), failure]
+
+    def batch_reply(prompt, max_tokens):
+        data = prompt.rsplit("<review_data>\n", 1)[1].split("\n</review_data>")[0]
+        return reply([dict(RULE, pr_numbers=[json.loads(line)["pr"] for line in data.splitlines()])])
+
+    def fail_second_batch(prompt, max_tokens):
+        if model.generate.call_count == 2:  # Initial mine and first batch
+            return batch_reply(prompt, max_tokens)
+        if isinstance(failure, BaseException):
+            raise failure
+        return failure
+
+    model.generate.side_effect = fail_second_batch
     interrupted = isinstance(failure, KeyboardInterrupt)
     with pytest.raises(KeyboardInterrupt if interrupted else SystemExit):
         __main__.main(MINE)
     assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     state = PREFIX + "state.json"
     assert json.loads(h.store.read(state))["status"] == ("running" if interrupted else "failed")
-    model.generate.side_effect = [reply([dict(RULE, pr_numbers=[1, 2])]), reply([dict(RULE, pr_numbers=[3, 4])])]
+    assert model.generate.call_count == 3
+    model.generate.side_effect = batch_reply
     __main__.main(["retry"])
     assert json.loads(h.store.read(state))["status"] == "completed"
     assert json.loads(h.store.read(PREFIX + "rules.json"))["rules"][0]["support"] == 4
