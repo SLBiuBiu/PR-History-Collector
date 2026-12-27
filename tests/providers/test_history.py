@@ -54,3 +54,10 @@ def test_paginated_s3_boundary():
     assert list(history.records("a/b")) == [{"number": 6}]
     pages.paginate.assert_called_once_with(Bucket="test", Prefix=PREFIX)
     client.get_object.assert_called_once_with(Bucket="test", Key=key)
+
+
+def test_disappearing_temp_does_not_hide_later_keys(tmp_path, monkeypatch):
+    store = FileStore(tmp_path)
+    store.write("dir/obj", b"x", "text/plain")
+    monkeypatch.setattr("providers.storage.filesystem.os.listdir", lambda fd: [".gone.tmp", "obj"])
+    assert list(store.iter_keys("dir/")) == ["dir/obj"]

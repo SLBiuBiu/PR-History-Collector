@@ -46,18 +46,24 @@ class FileStore:
 
     def iter_keys(self, prefix: str) -> Iterator[str]:
         prefix = directory_prefix(prefix)
-        try:
-            with self._parent(prefix + "_", create=False) as (parent, _):
-                for name in os.listdir(parent):
+        with ExitStack() as stack:
+            try:
+                parent, _ = stack.enter_context(self._parent(prefix + "_", create=False))
+                names = os.listdir(parent)
+            except FileNotFoundError:
+                return
+            for name in names:
+                try:
                     info = os.lstat(name, dir_fd=parent)
-                    if stat.S_ISDIR(info.st_mode):
-                        yield from self.iter_keys(prefix + name)
-                    elif stat.S_ISREG(info.st_mode):
-                        yield prefix + name
-                    else:
-                        raise ValueError("Expected a regular file or directory")
-        except FileNotFoundError:
-            return
+                except FileNotFoundError:
+                    # A concurrent writer may have renamed its temporary file.
+                    continue
+                if stat.S_ISDIR(info.st_mode):
+                    yield from self.iter_keys(prefix + name)
+                elif stat.S_ISREG(info.st_mode):
+                    yield prefix + name
+                else:
+                    raise ValueError("Expected a regular file or directory")
 
     def read(self, key: str) -> bytes | None:
         try:
