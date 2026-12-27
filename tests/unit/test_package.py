@@ -1,0 +1,8 @@
+from importlib.metadata import distribution
+
+
+def test_collector_entry_point():
+    dist = distribution("pr-collector")
+    assert dist.version == "0.1.0"
+    entries = {e.name: e.value for e in dist.entry_points if e.group == "console_scripts"}
+    assert entries == {"pr-collector": "collector.__main__:main"}

@@ -1,0 +1,31 @@
+[project]
+name = "pr-collector"
+version = "0.1.0"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE*"]
+dependencies = ["httpx>=0.27", "pyjwt[crypto]>=2.8", "boto3>=1.34"]
+
+[project.scripts]
+pr-collector = "collector.__main__:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "respx>=0.21", "moto>=5", "pytest-mock>=3", "ruff>=0.6", "pytest-socket>=0.7"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/collector"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--disable-socket"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
