@@ -28,3 +28,6 @@ build/
 /deploy/terraform/aws/*.hcl
 !/deploy/terraform/aws/.terraform.lock.hcl
 /deploy/terraform/aws/crash*.log
+
+# Local output from examples/demo.py
+/demo-history/
