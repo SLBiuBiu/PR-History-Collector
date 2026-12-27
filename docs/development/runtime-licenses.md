@@ -1,6 +1,6 @@
 # Runtime license inventory
 
-The 0.1.0 candidate locks 81 runtime packages across platforms and extras.
+Version 0.1.0 locks 81 runtime packages across platforms and extras.
 The table uses the local macOS CPython 3.12 environment for 77 packages.
 For jeepney, SecretStorage, pywin32 and pywin32-ctypes the inventory uses
 wheel metadata verified against SHA-256 hashes in uv.lock. These packages were

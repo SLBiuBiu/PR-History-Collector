@@ -93,9 +93,13 @@ jobs:
           with tarfile.open(next(Path("dist").glob("*.tar.gz"))) as archive:
               files = {item.name.split("/", 1)[1] for item in archive if item.isfile()}
               assert {"LICENSE", "README.md", "pyproject.toml"} <= files
+              with archive.extractfile(next(item for item in archive if item.name.endswith("/LICENSE"))) as license_file:
+                  assert license_file.read() == Path("LICENSE").read_bytes()
               assert {"src/" + asset for asset in assets} <= files
               assert all(name.startswith("src/") or "/" not in name for name in files)
           with zipfile.ZipFile(next(Path("dist").glob("*.whl"))) as archive:
               assert assets <= set(archive.namelist())
-              assert any(name.endswith(".dist-info/licenses/LICENSE") for name in archive.namelist())
+              prefix, = (name.removesuffix("METADATA") for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+              assert archive.read(prefix + "licenses/LICENSE") == Path("LICENSE").read_bytes()
+              assert b"License-Expression: Apache-2.0" in archive.read(prefix + "METADATA").splitlines()
           PY

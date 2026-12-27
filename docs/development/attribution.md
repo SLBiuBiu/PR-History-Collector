@@ -13,16 +13,14 @@ to reproduce. This review excluded upstream repository-level documents.
 Third-party dependencies retain their own licenses. See the
 [runtime license inventory](runtime-licenses.md) for the current lockfile.
 
-## Expanded release scope
+## Version 0.1.0 distribution review
 
-The candidate now also includes provider adapters, indexing, mining, MCP,
-the advisor and embedded workflow copy, portal code and static assets,
-additional tests, deployment templates and documentation. The dashboard
-image shows the local portal with synthetic data. A text search of tracked
-source, tests, deployment files and workflows found no explicit copyright,
-SPDX, attribution or “licensed under” markers. This limited check cannot
-establish provenance or permission.
+The review covers the first public release, including changes through `5c6a45d` and the release documentation and packaging checks. The project LICENSE matches the [Apache 2.0 text](https://www.apache.org/licenses/LICENSE-2.0.txt). The repository records one contributor identity. Review of the history, tracked files and original project notice locations identified no additional third-party notice to carry forward. This assessment relies on the project owner's authorization. Repository records alone cannot establish ownership.
 
-For future releases, verify contributor authority and preserve required notices.
-Review the contents of each distribution, including base images and bundled binaries,
-and keep private agreements and personal information out of the repository.
+| Distribution | Contents and attribution |
+| --- | --- |
+| Project ZIP and GitHub source archives | Tracked project files including LICENSE, workflows, templates, tests, documentation, lockfiles and demo media. The portal captures use synthetic data. The video and GIF contain rendered graphics with no audio. |
+| Python source distribution | Python modules, portal HTML, CSS and JavaScript, README, packaging metadata and LICENSE. |
+| Python wheel | Python modules, portal resources and distribution metadata including the Apache-2.0 expression and the full license under `.dist-info/licenses/`. |
+
+All 81 runtime package names and versions match the [license inventory](runtime-licenses.md). The Python packages declare dependencies for separate installation. The release ships no dependency wheels, vendored libraries, container images, fonts, video production tools or Terraform provider binaries. The infrastructure templates and workflows reference external components that users fetch separately. Review their licenses and notices before redistributing an assembled installation or image.

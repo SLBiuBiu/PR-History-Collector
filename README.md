@@ -12,7 +12,7 @@ The silent demo uses sample data and simulated jobs in the real portal. The fina
 - **Find related changes** with optional search. MCP can search up to 20 authorized repositories.
 - **Reuse review feedback** with optional AI rule mining. Check the source PRs before approving a rule. The advisor can post a nonblocking checklist on new PRs. Opt-in expanded AI review covers up to 40 changed files within patch and request limits.
 
-Licensed under [Apache 2.0](LICENSE). See [validation results and limitations](docs/development/validation.md).
+[Download v0.1.0 and checksums](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.0) · [Apache 2.0](LICENSE). See [validation results and limitations](docs/development/validation.md).
 
 ## Run the private portal
 

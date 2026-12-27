@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.1.0](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.0) — 2026-12-27
 
 - Collect merged GitHub PRs into local or S3 history with resumable checkpoints and optional managed ingestion.
 - Search indexed history, mine and approve review guidance, and serve results through MCP and an optional Actions checklist.
