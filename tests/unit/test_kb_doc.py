@@ -142,3 +142,16 @@ def test_is_ci_fix_detection():
     assert not is_ci_fix("x" * 300 + "<!-- ci-fix v1 -->")
     assert not is_ci_fix("no marker")
     assert not is_ci_fix(None)
+
+
+def test_legacy_ci_fix_marker_is_additive_and_bounded(monkeypatch):
+    marker = "<!-- old-build v"
+    record = dict(FULL, conversation_comments=[{"body": marker + "1 -->"}])
+    monkeypatch.delenv("LEGACY_CI_FIX_MARKER_PREFIX", raising=False)
+    assert "## CI fixes" not in render_kb_document("example", "widgets", record)
+    monkeypatch.setenv("LEGACY_CI_FIX_MARKER_PREFIX", marker)
+    assert "## CI fixes" in render_kb_document("example", "widgets", record)
+    assert is_ci_fix("<!-- ci-fix v1 -->")
+    assert not is_ci_fix("x" * 200 + marker)
+    monkeypatch.setenv("LEGACY_CI_FIX_MARKER_PREFIX", " ")
+    assert not is_ci_fix("ordinary comment")

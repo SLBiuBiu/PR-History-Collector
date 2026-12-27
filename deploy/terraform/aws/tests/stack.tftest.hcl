@@ -104,7 +104,8 @@ run "managed" {
       strcontains(aws_iam_role_policy.workload["worker"].policy, "bedrock:StartIngestionJob") &&
       strcontains(aws_iam_role_policy.workload["mcp"].policy, "bedrock:Retrieve") &&
       !strcontains(aws_iam_role_policy.workload["portal"].policy, "bedrock:") &&
-      length(aws_budgets_budget.monthly[0].notification) == 2
+      length(aws_budgets_budget.monthly[0].cost_filter) == 0 &&
+      toset([for n in aws_budgets_budget.monthly[0].notification : "${n.notification_type}-${n.threshold}"]) == toset(["ACTUAL-80", "ACTUAL-100", "FORECASTED-100"])
     )
     error_message = "Scope managed operations and send budget notifications."
   }
@@ -161,5 +162,19 @@ run "optional_services" {
       aws_bedrock_inference_profile.miner[0].name == "archive-miner"
     )
     error_message = "Requested operational integrations must be provisioned."
+  }
+}
+
+run "bedrock_budget" {
+  command = plan
+  variables {
+    budget = { usd = 20, email = "test@example.invalid", bedrock_only = true }
+  }
+  assert {
+    condition = (
+      one(aws_budgets_budget.monthly[0].cost_filter).name == "Service" &&
+      one(one(aws_budgets_budget.monthly[0].cost_filter).values) == "Amazon Bedrock"
+    )
+    error_message = "Scope the optional budget to the Bedrock service."
   }
 }

@@ -78,11 +78,31 @@ def write_candidate(history, repo, rules):
     return doc["rules_hash"]
 
 
+def import_legacy(history: History, repo: str, doc: dict) -> str:
+    """Reissue a local export under a new hash, ignoring all legacy approval metadata."""
+    repo = history.require(repo)
+    if not isinstance(doc, dict) or doc.get("repo") != repo or not _valid_rules(doc.get("rules")):
+        raise ValueError("Invalid legacy rules")
+    rules = doc["rules"]
+    missing = {number for rule in rules for number in rule["evidence_prs"]}
+    with locked(history, repo):
+        for record in history.records(repo):
+            missing.discard(record["number"])
+            if not missing:
+                break
+        if missing:
+            raise ValueError("Missing evidence PRs")
+        return write_candidate(history, repo, rules)
+
+
 def _valid_rules(rules):
     if not isinstance(rules, list) or not rules:
         return False
     asks = []
+    fields = {"id", "category", "rule", "support", "confidence", "evidence_prs"}
     for rule in rules:
+        if not isinstance(rule, dict) or set(rule) != fields:
+            return False
         text = rule["rule"]
         numbers = rule["evidence_prs"]
         if (

@@ -195,3 +195,24 @@ def test_backfill_activation(cluster, replace):
     runner.reconcile(State())
     with state.connect() as db:
         assert db.execute("select state from repos").fetchone()[0] == ("pending_backfill" if replace else "active")
+
+
+@pytest.mark.parametrize("action", ["collect", "backfill", "mine", "retry-mine", "index", "retry-index"])
+def test_worker_ci_marker_is_operator_only(cluster, monkeypatch, action):
+    from portal.settings import save
+
+    key = "LEGACY_CI_FIX_MARKER_PREFIX"
+    marker = "<!-- old-build v"
+    monkeypatch.setenv(key, marker)
+    with State().connect() as db:
+        with pytest.raises(HTTPException) as exc:
+            save(db, {key: "override"})
+        assert exc.value.status_code == 422
+        config = settings(db)
+    assert key not in config["values"]
+    env = environment(action, "org/name", config)
+    job = KubernetesRunner().job("sample", action, "org/name", env)
+    (container,) = job["spec"]["template"]["spec"]["containers"]
+    assert {"name": key, "value": marker} in container["env"]
+    monkeypatch.delenv("PORTAL_RUNNER")
+    assert environment(action, "org/name", config)[key] == marker

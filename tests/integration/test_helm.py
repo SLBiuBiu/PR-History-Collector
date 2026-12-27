@@ -182,3 +182,24 @@ def test_registry():
     assert "REPOS" not in str(cron)
     for spec in [cron, docs["demo-portalDeployment"], docs["demo-mcpDeployment"]]:
         assert "SHARED_REGISTRY" in str(spec)
+
+
+def test_legacy_ci_marker_reaches_workers_only():
+    key = "LEGACY_CI_FIX_MARKER_PREFIX"
+    marker = "<!-- old-build v"
+    docs = render(
+        env={key: marker},
+        existingSecret="credentials",
+        secretKeys=["GITHUB_PRIVATE_KEY_PEM", "PGVECTOR_DSN"],
+        mcp=dict(enabled=True, existingSecret="reader", repos="org/name"),
+        cronJobs={
+            action: dict(schedule="0 5 * * *", action=action, repo="org/name")
+            for action in ("collect", "mine", "index")
+        },
+    )
+    assert key not in str(docs["demo-mcpDeployment"])
+    for spec in [docs["demo-portalDeployment"]["spec"]] + [
+        docs[f"demo-{action}CronJob"]["spec"]["jobTemplate"]["spec"] for action in ("collect", "mine", "index")
+    ]:
+        (container,) = spec["template"]["spec"]["containers"]
+        assert {"name": key, "value": marker} in container["env"]

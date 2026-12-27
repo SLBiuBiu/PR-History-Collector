@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 MAX_FIELD_CHARS = 10_000
 MAX_DOC_CHARS = 1_000_000
 
@@ -14,7 +16,9 @@ CI_FIX_MARKER_WINDOW = 200
 def is_ci_fix(body: str | None) -> bool:
     # Only the head of the body counts, so a reply that quotes the marker deep inside is not a CI-fix comment.
     # Call this on the raw body, before any escaping of "<" and ">".
-    return CI_FIX_MARKER_PREFIX in (body or "").lstrip()[:CI_FIX_MARKER_WINDOW]
+    head = (body or "").lstrip()[:CI_FIX_MARKER_WINDOW]
+    legacy = os.getenv("LEGACY_CI_FIX_MARKER_PREFIX", "")
+    return CI_FIX_MARKER_PREFIX in head or (bool(legacy.strip()) and legacy in head)
 
 
 def render_kb_document(org: str, repo: str, record: dict) -> str:

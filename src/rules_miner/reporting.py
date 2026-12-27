@@ -6,7 +6,7 @@ import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
-from collector.metrics import emit
+from collector.metrics import emit_many
 from collector.run_record import new_run_id, portal_metadata
 from core.ai import Generation, Generator
 from providers.ai.budget import Budget, BudgetUnavailable
@@ -86,12 +86,26 @@ class MiningRun:
         except Exception:
             log.warning("Could not save mining run %s", self.run_id)
 
+        if status != "running":
+            _report_metrics(status, self.counts, doc["est_cost_usd"])
 
-def report_spend_halt():
+
+def _report_metrics(status, counts, estimate):
     if os.getenv("MINER_METRICS", "").lower() != "true" and os.getenv("INGESTION_PROVIDER") != "bedrock":
+        return
+    metrics = []
+    if estimate:
+        metrics.append(("MinerSpendUSD", estimate, "None"))
+    if counts.batches_failed:
+        metrics.append(("BatchesFailed", counts.batches_failed, "Count"))
+    if status == "skipped_locked":
+        metrics.append(("MinerSkippedLocked", 1, "Count"))
+    if status == "spend_halted":
+        metrics.append(("MinerSpendHalt", 1, "Count"))
+    if not metrics:
         return
     try:
         cloudwatch = aws_client("cloudwatch", os.getenv("AWS_REGION", "us-east-1"))
-        emit(cloudwatch, "PRCollector", "MinerSpendHalt", 1)
+        emit_many(cloudwatch, "PRCollector", metrics)
     except Exception:
-        log.warning("Could not publish mining budget metric")
+        log.warning("Could not publish mining metrics")

@@ -38,7 +38,7 @@ For managed indexing, confirm availability of Titan Text Embeddings V2, Bedrock 
 
 Only Bedrock's ingestion role may invoke the embedding model by default. For direct Bedrock mining, patch review or pgvector embedding, attach separate operator-managed `bedrock:InvokeModel` permissions to the specific worker or MCP role for the exact model ARNs required. If using inference profiles, review the profile ARN and destination model ARNs and regions. Configure the corresponding Helm model, rates and budgets.
 
-The collector estimates pending embedding spend using its built-in rate. This estimate excludes other charges and can differ from billing. Optional `budget` emails alert at 80% and 100% of monthly actual **account-wide** USD costs. Billing data can lag. Neither control caps AWS charges. Review storage, versions, API requests, vectors, model use, monitoring and budget costs before scheduling work.
+The collector estimates pending embedding spend using its built-in rate. This estimate excludes other charges and can differ from billing. Optional `budget` emails alert at 80% and 100% of actual monthly costs and 100% of forecast monthly costs. The default scope is account-wide. Set `bedrock_only = true` inside `budget` to filter by Amazon Bedrock across all workloads. This excludes other services such as S3. Billing data can lag. Neither control caps AWS charges. Review storage, versions, API requests, vectors, model use, monitoring and budget costs before scheduling work.
 
 ## Retention and teardown
 

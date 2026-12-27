@@ -33,11 +33,29 @@ invoice. An uncertain model request leaves the cost null because the provider
 might have billed it. Local models without configured pricing also report null
 and can return zero token counts when usage is unavailable.
 
-With `INGESTION_PROVIDER=bedrock` or explicit `MINER_METRICS=true`, a budget
-halt also attempts to publish a count of one to the CloudWatch metric
-`MinerSpendHalt` in namespace `PRCollector`. Grant `cloudwatch:PutMetricData`
-in the configured AWS region for this alert. A metric delivery failure logs a
-warning and leaves mining halted.
+## Optional CloudWatch metrics
+
+Set `MINER_METRICS=true` to enable reporting. Explicit `INGESTION_PROVIDER=bedrock`
+also enables it. Local jobs leave both unset by default. Grant
+`cloudwatch:PutMetricData` for the `PRCollector` namespace in the configured
+AWS region. Each finished attempt sends applicable metrics together.
+
+| Metric | Value |
+| --- | --- |
+| `MinerSpendUSD` | Positive generation estimate in USD, omitted when unknown or zero |
+| `BatchesFailed` | Number of failed extraction batches, including budget stops during extraction |
+| `MinerSkippedLocked` | One when another writer holds the lease |
+| `MinerSpendHalt` | One when the invocation budget prevents a request |
+
+Use the Sum statistic. Missing samples can indicate no events, interrupted jobs
+or delivery failures. Delivery errors log a warning and leave the mining outcome
+unchanged. Check run reports for consolidation errors and unknown costs.
+
+The invocation budget covers generation across the selected repositories.
+Retry starts a new budget and can repeat paid calls. The optional Terraform
+monthly budget tracks billed AWS costs across the account or the Amazon
+Bedrock service, including other workloads. It emails on actual and forecast
+thresholds. Billing can lag and alerts cannot stop spending.
 
 ## Evaluating without publication
 

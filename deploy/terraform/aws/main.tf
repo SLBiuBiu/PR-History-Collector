@@ -63,11 +63,11 @@ variable "enable_bedrock" {
 }
 
 variable "budget" {
-  type    = object({ usd = number, email = string })
+  type    = object({ usd = number, email = string, bedrock_only = optional(bool, false) })
   default = null
   validation {
     condition     = var.budget == null ? true : var.budget.usd > 0 && can(regex("^[^ @]+@[^ @]+[.][^ @]+$", var.budget.email))
-    error_message = "Set a positive account budget in USD and a notification address."
+    error_message = "Set a positive monthly budget in USD and a notification address."
   }
 }
 
@@ -79,13 +79,25 @@ resource "aws_budgets_budget" "monthly" {
   limit_unit   = "USD"
   limit_amount = tostring(var.budget.usd)
 
+  dynamic "cost_filter" {
+    for_each = var.budget.bedrock_only ? [1] : []
+    content {
+      name   = "Service"
+      values = ["Amazon Bedrock"]
+    }
+  }
+
   dynamic "notification" {
-    for_each = [80, 100]
+    for_each = [
+      { type = "ACTUAL", threshold = 80 },
+      { type = "ACTUAL", threshold = 100 },
+      { type = "FORECASTED", threshold = 100 },
+    ]
     content {
       comparison_operator        = "GREATER_THAN"
-      threshold                  = notification.value
+      threshold                  = notification.value.threshold
       threshold_type             = "PERCENTAGE"
-      notification_type          = "ACTUAL"
+      notification_type          = notification.value.type
       subscriber_email_addresses = [var.budget.email]
     }
   }

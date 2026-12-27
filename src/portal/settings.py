@@ -152,6 +152,7 @@ def environment(action, repo, config):
         "AWS_SHARED_CREDENTIALS_FILE",
         "AWS_EC2_METADATA_DISABLED",
         "STORAGE_PROVIDER",
+        "LEGACY_CI_FIX_MARKER_PREFIX",
     }
     names.update({"S3_BUCKET", "S3_ENDPOINT_URL"} if config["storage"] == "s3" else {"DATA_DIR"})
     credentials = []

@@ -77,6 +77,8 @@ def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse)
     monkeypatch.setattr(History, "records", ordered)
     h, factory = setup
     __main__.main(MINE)
+    digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
+    __main__.main(["approve", "--repo", REPO, "--hash", digest])
     previous = [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     monkeypatch.setenv("MINER_BATCH_SIZE", "2")
     model = factory.return_value
@@ -96,6 +98,7 @@ def test_rules_partial_failure_and_restart(setup, monkeypatch, failure, reverse)
     interrupted = isinstance(failure, KeyboardInterrupt)
     with pytest.raises(KeyboardInterrupt if interrupted else SystemExit):
         __main__.main(MINE)
+    assert approved_rules(h, REPO)["rules_hash"] == digest
     assert previous == [h.store.read(PREFIX + name) for name in ["rules.json", "rules.md"]]
     state = PREFIX + "state.json"
     assert json.loads(h.store.read(state))["status"] == ("running" if interrupted else "failed")
@@ -269,7 +272,11 @@ def test_spend_halt_metric_is_opt_in(setup, monkeypatch, metrics):
     assert doc["counts"]["batches_failed"] == 1
     if metrics:
         client.return_value.put_metric_data.assert_called_once_with(
-            Namespace="PRCollector", MetricData=[{"MetricName": "MinerSpendHalt", "Value": 1, "Unit": "Count"}]
+            Namespace="PRCollector",
+            MetricData=[
+                {"MetricName": "BatchesFailed", "Value": 1, "Unit": "Count"},
+                {"MetricName": "MinerSpendHalt", "Value": 1, "Unit": "Count"},
+            ],
         )
     else:
         client.assert_not_called()
@@ -304,3 +311,100 @@ def test_reporting_failure_does_not_block_publication(setup, monkeypatch, caplog
     assert json.loads(h.store.read(PREFIX + "state.json"))["status"] == "completed"
     assert h.store.read(PREFIX + "rules.json")
     assert "Could not save mining run" in caplog.text and "SENSITIVE" not in caplog.text
+
+
+def test_legacy_ci_fix_in_prompt(setup, monkeypatch):
+    h, factory = setup
+    monkeypatch.setenv("LEGACY_CI_FIX_MARKER_PREFIX", "<!-- old-build v")
+    record = {"number": 1, "conversation_comments": [{"body": "<!-- old-build v1 -->\n**Prevention:** Pin versions"}]}
+    h.store.write("prs/org=example/repo=widgets/year=2025/1.json", json.dumps(record).encode(), "application/json")
+    __main__.main(MINE)
+    assert "Pin versions" in factory.return_value.generate.call_args.args[0]
+
+
+def test_empty_mine_preserves_approval_until_retry(setup):
+    h, factory = setup
+    __main__.main(MINE)
+    digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
+    __main__.main(["approve", "--repo", REPO, "--hash", digest])
+    factory.return_value.generate.side_effect = [reply([]), reply([RULE])]
+    with pytest.raises(SystemExit):
+        __main__.main(MINE)
+    assert approved_rules(h, REPO)["rules_hash"] == digest
+    __main__.main(["retry"])
+    assert not approved_rules(h, REPO)
+    assert json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"] != digest
+
+
+def test_import_legacy_requires_fresh_approval(setup, tmp_path, capsys):
+    h, factory = setup
+    __main__.main(MINE)
+    digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
+    __main__.main(["approve", "--repo", REPO, "--hash", digest])
+    legacy = approved_rules(h, REPO)
+    path = tmp_path / "legacy.json"
+    command = ["import-legacy", "--repo", REPO, "--file", str(path)]
+    rule = legacy["rules"][0]
+    for bad in [
+        dict(legacy, repo="other/widgets"),
+        dict(legacy, rules=[]),
+        dict(legacy, rules=[{}]),
+        dict(legacy, rules=[dict(rule, evidence_prs=[1, 2, 77])]),
+        dict(legacy, rules=[dict(rule, evidence_prs=[True, 2, 3])]),
+        dict(legacy, rules=[dict(rule, support=99)]),
+        dict(legacy, rules=[dict(rule, rule="hidden\u200btext")]),
+    ]:
+        path.write_text(json.dumps(bad))
+        with pytest.raises(SystemExit):
+            __main__.main(command)
+        assert approved_rules(h, REPO)["rules_hash"] == digest
+    assert "legacy" in capsys.readouterr().err
+    path.write_text(json.dumps(legacy))
+    with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
+        __main__.main(command)
+    assert approved_rules(h, REPO)["rules_hash"] == digest
+    capsys.readouterr()
+    __main__.main(command)
+    new_digest = json.loads(capsys.readouterr().out)["rules_hash"]
+    assert new_digest != digest and not approved_rules(h, REPO)
+    assert json.loads(h.store.read(PREFIX + "rules.json"))["approved"] is False
+    with pytest.raises(SystemExit):
+        __main__.main(["approve", "--repo", REPO, "--hash", digest])
+    __main__.main(["approve", "--repo", REPO, "--hash", new_digest])
+    assert approved_rules(h, REPO)["rules"] == legacy["rules"]
+    factory.assert_called_once()
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_metrics_terminal_only_and_nonfatal(setup, monkeypatch, caplog, managed):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    client = Mock()
+    monkeypatch.setattr("rules_miner.reporting.aws_client", client)
+    monkeypatch.delenv("MINER_METRICS", raising=False)
+    monkeypatch.delenv("INGESTION_PROVIDER", raising=False)
+    __main__.main(MINE)
+    client.assert_not_called()
+    if managed:
+        monkeypatch.setattr(History, "from_env", lambda: h)
+        monkeypatch.setenv("INGESTION_PROVIDER", "bedrock")
+    else:
+        monkeypatch.setenv("MINER_METRICS", "true")
+    with h.store.lease("example", "widgets", "busy"), pytest.raises(SystemExit):
+        __main__.main(MINE)
+    model.generate.side_effect = [RuntimeError(), reply([RULE])]
+    with pytest.raises(SystemExit):
+        __main__.main(MINE)
+    put = client.return_value.put_metric_data
+    put.side_effect = PermissionError("SENSITIVE")
+    __main__.main(["retry"])
+    assert "SENSITIVE" not in caplog.text
+    assert json.loads(h.store.read(PREFIX + "state.json"))["status"] == "completed"
+    assert put.call_count == 3
+    assert all(call.kwargs["Namespace"] == "PRCollector" for call in put.call_args_list)
+    assert [call.kwargs["MetricData"] for call in put.call_args_list] == [
+        [{"MetricName": "MinerSkippedLocked", "Value": 1, "Unit": "Count"}],
+        [{"MetricName": "BatchesFailed", "Value": 1, "Unit": "Count"}],
+        [{"MetricName": "MinerSpendUSD", "Value": 0.00004, "Unit": "None"}],
+    ]

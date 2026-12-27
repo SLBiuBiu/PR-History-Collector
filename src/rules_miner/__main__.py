@@ -2,12 +2,13 @@ import argparse
 import json
 from contextlib import contextmanager
 from dataclasses import asdict
+from pathlib import Path
 
 from core.history import History
 from providers.ai.budget import BudgetUnavailable
-from .reporting import MiningRun, report_spend_halt
+from .reporting import MiningRun
 from .mining import mine_records, require_model
-from .rules_store import RepositoryBusy, approve_rules, locked, prefix, write_candidate
+from .rules_store import RepositoryBusy, approve_rules, import_legacy, locked, prefix, write_candidate
 
 
 def state(history, repo, status):
@@ -56,11 +57,19 @@ def main(argv=None):
     approve = sub.add_parser("approve")
     approve.add_argument("--repo", required=True)
     approve.add_argument("--hash", required=True)
+    legacy = sub.add_parser("import-legacy")
+    legacy.add_argument("--repo", required=True)
+    legacy.add_argument("--file", required=True, type=Path, help="Local legacy rules.json")
     args = parser.parse_args(argv)
     try:
         history = History.from_env()
         if args.cmd == "approve":
             approve_rules(history, args.repo, args.hash)
+            return
+        if args.cmd == "import-legacy":
+            repo = history.require(args.repo)
+            digest = import_legacy(history, repo, json.loads(args.file.read_bytes()))
+            print(json.dumps({"repo": repo, "rules_hash": digest, "approved": False}))
             return
         repos = [history.require(args.repo)] if args.repo else history.repos
         model = require_model()
@@ -79,9 +88,10 @@ def main(argv=None):
         for repo in repos:
             mine(history, repo, model)
     except BudgetUnavailable:
-        report_spend_halt()
         parser.exit(1, "Mining halted before exceeding AI_BUDGET_USD. Check the budget before retrying.\n")
     except Exception:
+        if args.cmd == "import-legacy":
+            parser.exit(1, "Check the legacy file, repository, evidence PRs, lease and storage access.\n")
         parser.exit(1, "Rules operation failed. Check AI_PROVIDER, budget, lease, records and candidate hash.\n")
 
 

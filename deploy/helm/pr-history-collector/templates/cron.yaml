@@ -34,6 +34,7 @@
 {{- with $env.OLLAMA_BASE_URL }}{{- $_ := set $selected "OLLAMA_BASE_URL" . }}{{- end }}
 {{- end }}
 {{- end }}
+{{- with $env.LEGACY_CI_FIX_MARKER_PREFIX }}{{- $_ := set $selected "LEGACY_CI_FIX_MARKER_PREFIX" . }}{{- end }}
 ---
 apiVersion: batch/v1
 kind: CronJob
