@@ -8,6 +8,9 @@ from providers.storage import StorageConfig, aws_client
 from .postgres import Index
 
 
+MAX_QUERY_CHARS = 4096
+
+
 def provider():
     name = os.getenv("VECTOR_PROVIDER", "none")
     if name == "none":
@@ -86,12 +89,12 @@ def search_from_env(history: History):
         if (
             not isinstance(query, str)
             or not query.strip()
-            or len(query) > 4096
+            or len(query) > MAX_QUERY_CHARS
             or type(top_k) is not int
             or not 1 <= top_k <= 20
         ):
             raise ValueError("Expected 1–4096 query characters and top_k between 1 and 20")
-        query = redact(query)[0][:4096]
+        query = redact(query)[0][:MAX_QUERY_CHARS]
         selected = provider()
         with lock:
             try:

@@ -5,7 +5,7 @@ import os
 from contextlib import contextmanager
 
 from core.history import History
-from knowledge_base import search_from_env
+from knowledge_base import MAX_QUERY_CHARS, search_from_env
 from rules_miner.rules_store import approved_rules
 
 from .budget import MAX_SEARCH_HIT_CHARS, MAX_TOP_K, apply_budget, truncate_text
@@ -67,6 +67,9 @@ def make_tool_impls(history: History, lookup=None):
             return apply_budget(dict(status="ok", **result), "Review the complete approved document before use.")
 
     def hits(repo, query, limit):
+        # Cutting raw input can leave a partial secret that the redactor cannot recognize.
+        if len(query) > MAX_QUERY_CHARS:
+            raise ValueError("Query too long")
         seen = set()
         for hit in lookup(repo, query, limit)[:limit]:
             number = hit["pr_number"]
@@ -87,9 +90,9 @@ def make_tool_impls(history: History, lookup=None):
             return apply_budget(results, "Narrow the query or reduce top_k.")
 
     def get_similar_prs(title: str, files_changed: list[str], repo: str) -> list[dict]:
-        """Find up to five similar PR summaries by title and changed file names."""
+        """Find up to five similar PRs. The combined title and file query must fit in 4,096 characters."""
         repo = resolve(repo)
-        query = f"{title}\nFiles changed: {', '.join(files_changed)}"[:4096]
+        query = f"{title}\nFiles changed: {', '.join(files_changed)}"
         with _provider():
             results = []
             for hit in hits(repo, query, 20):

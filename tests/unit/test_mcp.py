@@ -124,3 +124,29 @@ def test_budget_preserves_pagination_and_complete_rules():
     rules = [{"rule": "a" * 5000}] * 10
     result = apply_budget({"status": "ok", "rules": rules}, "Retry.")
     assert result["rules"] and all(item == rules[0] for item in result["rules"])
+
+
+def test_mcp_rejects_secret_crossing_query_limit_before_lookup(history, monkeypatch):
+    from knowledge_base import search_from_env
+
+    monkeypatch.setenv("VECTOR_PROVIDER", "pgvector")
+    adapter = Mock()
+    adapter.lookup.return_value = []
+    monkeypatch.setattr("knowledge_base.Index", lambda: adapter)
+    lookup = search_from_env(history)
+    tools = make_tool_impls(history, lookup)
+    prefix = "fix\nFiles changed: "
+    path = "x" * (4086 - len(prefix)) + "ghp_" + "z" * 30
+    query = prefix + path
+    with pytest.raises(ValueError):
+        lookup("example/lib", query)
+    with pytest.raises(RuntimeError):
+        tools["search_pr_history"](query, "lib")
+    with pytest.raises(RuntimeError):
+        tools["get_similar_prs"]("fix", [path], "lib")
+    adapter.lookup.assert_not_called()
+
+    # The complete token ending exactly at the limit must still be redacted.
+    tools["get_similar_prs"]("fix", [path[24:]], "lib")
+    sent = adapter.lookup.call_args.args[1]
+    assert sent.endswith("***REDACTED***") and "ghp_" not in sent
