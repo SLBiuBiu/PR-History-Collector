@@ -101,7 +101,7 @@
     </section>
     <section id="help" hidden>
       <article><h2>Collect pull requests</h2><p>Set the GitHub App and installation IDs in <a href="#providers">Providers</a>. Mount the private key using GITHUB_PRIVATE_KEY_PEM_FILE or set GITHUB_PRIVATE_KEY_PEM on the server. Restart after environment changes. Readiness checks do not contact providers.</p>
-      <p>Add an owner/name in <a href="#repositories">Repositories</a>. Choose Collect on <a href="#overview">Overview</a> to update history, or Backfill to scan the full configured window.</p></article>
+      <p>Add an owner/name in <a href="#repositories">Repositories</a>. Choose Collect on <a href="#overview">Overview</a> to update history. Backfill scans all merged pull requests, ignores the history window and may increase embedding costs. Check your budget first.</p></article>
       <article><h2>Review and index</h2><p>Enable mining on the repository and configure an AI model. Run Mine rules and inspect every recommendation and its PRs in <a href="#rules">Rules</a> before approving the set.</p>
       <p>For pgvector, configure embeddings and the server DSN, initialize the shared schema and run Index. Use the CLI for whole-source Bedrock reconciliation.</p></article>
       <article><h2>Cost scope</h2><p>The overview sums available managed ingestion embedding estimates in USD for stored runs entirely within configured repositories. It excludes model calls and other charges. An unavailable estimate does not imply zero spend.</p></article>

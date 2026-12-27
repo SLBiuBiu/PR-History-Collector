@@ -276,6 +276,10 @@ def test_console(state):
             assert unsafe not in script.text
         assert "X-CSRF-Token" in script.text
         assert "textContent" in script.text
+        for asset in (page.text, script.text):
+            assert "all merged pull requests" in asset
+            assert "ignores the history window" in asset
+            assert "embedding costs" in asset
         assert client.get("/api/session").json()["bootstrap"]
         assert client.get("/api/repos").status_code == 401
         for private in ("api.py", "bootstrap.secret", "portal.db"):

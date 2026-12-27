@@ -218,7 +218,7 @@ function renderRepos() {
 
 const actions = {
   collect: ["Collect", "Update pull request history for the selected repository."],
-  backfill: ["Backfill", "Scan the entire configured history window."],
+  backfill: ["Backfill", "Scan all merged pull requests. Backfill ignores the history window and may increase embedding costs."],
   mine: ["Mine rules", "Generate proposed rules from reviews using the configured AI model."],
   "retry-mine": ["Retry mining", "Retry failed mining work."],
   init: ["Initialize schema", "Set up the shared pgvector schema."],
@@ -248,13 +248,28 @@ $("#start").onclick = () => perform(async () => {
 });
 
 const date = seconds => new Date(seconds * 1000).toLocaleString();
+function runMessage(run) {
+  return run.message || {
+    running: "Run in progress.",
+    succeeded: "Run completed successfully.",
+    failed: "Run failed. Check provider settings and repository locks.",
+  }[run.status];
+}
+
+function runSummary(rows) {
+  if (!rows.length) return "No runs yet";
+  if (rows.length === 1) return rows[0].status === "running" ? "First run in progress" : "Last run " + rows[0].status;
+  const succeeded = rows.filter(run => run.status === "succeeded").length;
+  return succeeded + " of " + rows.length + " recent runs succeeded";
+}
+
 function runRow(run) {
   const details = node("details", "");
   const summary = node("summary", "", "row");
   summary.append(node("strong", "#" + run.id + " · " + actions[run.action][0]),
     node("span", run.repo, "name"), node("time", date(run.started)),
     node("span", run.status, "badge " + run.status));
-  details.append(summary, node("p", run.message || "Waiting for the worker."),
+  details.append(summary, node("p", runMessage(run)),
     node("small", "Started " + date(run.started) + (run.finished ? " · Finished " + date(run.finished) : "")));
   return details;
 }
@@ -263,8 +278,7 @@ function renderRuns() {
   clearTimeout(refreshTimer);
   const active = runs.filter(run => run.status === "running").length;
   $("#active").textContent = active;
-  $("#completed").textContent = runs.length ? runs.filter(run => run.status === "succeeded").length +
-    " succeeded in last " + runs.length : "No runs yet";
+  $("#completed").textContent = runSummary(runs);
   for (const [el, rows] of [[$("#recent"), runs.slice(0, 5)], [$("#history"), runs]]) {
     const expanded = [...el.querySelectorAll("details[open]")].map(item => item.dataset.id);
     el.replaceChildren(...rows.map(run => {
