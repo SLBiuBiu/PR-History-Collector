@@ -1,17 +1,18 @@
 # PR History Collector
 
-Save merged GitHub pull requests, reviews, comments and diffs as JSON and Markdown.
-Resume interrupted collections or update the archive as new PRs merge.
-A GitHub App and local disk are enough to collect history.
+Archive merged GitHub pull requests and turn recurring review feedback into rules your team approves.
 
-Optional tools search similar changes, propose review rules backed by earlier PRs
-and post a nonblocking checklist from rules you approve. MCP can search
-across up to 20 authorized repositories. Opt-in expanded AI review covers
-up to 40 changed files within patch and request limits.
+[![Three PRs ask for a regression test. A maintainer collects the PRs, mines a rule, checks its evidence and approves it for the next review.](docs/images/demo.gif)](https://github.com/the-peretz/PR-History-Collector/raw/refs/heads/main/docs/images/demo.mp4)
+
+[Download the 21-second demo in 1080p](https://github.com/the-peretz/PR-History-Collector/raw/refs/heads/main/docs/images/demo.mp4) · [View the portal](docs/images/dashboard.png)
+
+The silent demo uses sample data and simulated jobs in the real portal. The final PR comment illustrates the optional review advisor.
+
+- **Collect history** with a GitHub App and local disk. Save PRs, reviews, comments and diffs as JSON and Markdown. Resume interrupted runs or collect new merges.
+- **Find related changes** with optional search. MCP can search up to 20 authorized repositories.
+- **Reuse review feedback** with optional AI rule mining. Check the source PRs before approving a rule. The advisor can post a nonblocking checklist on new PRs. Opt-in expanded AI review covers up to 40 changed files within patch and request limits.
 
 Licensed under [Apache 2.0](LICENSE). See [validation results and limitations](docs/development/validation.md).
-
-![Portal overview showing a selected repository, run controls and recent activity with synthetic data](docs/images/dashboard.png)
 
 ## Run the private portal
 
