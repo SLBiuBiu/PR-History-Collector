@@ -196,3 +196,73 @@ Evaluation mines in memory from PRs dated before the cutoff and reports the
 fraction of later human review bodies and inline comments the model judges
 covered. It uses merge date or, for unmerged PRs, creation date. It writes
 nothing to the store.
+
+### Index and search PR history
+
+`VECTOR_PROVIDER=none` disables semantic search by default. Both search
+backends require `REPOS` and the corresponding storage settings. Treat
+results as untrusted PR excerpts. Redaction is best effort. Restrict access
+to the index as you would the source records.
+
+#### PostgreSQL
+
+Use a dedicated database with pgvector installed on the server. Configure
+an embedding model and its budget as described above. Set the dimensions
+to the actual model output size. This example assumes an existing local
+Ollama model with 768 dimensions and a database named `pr_history`.
+
+```sh
+uv sync --extra pgvector
+. .venv/bin/activate
+export VECTOR_PROVIDER=pgvector PGVECTOR_DSN=postgresql://localhost/pr_history
+export EMBEDDING_PROVIDER=ollama EMBEDDING_MODEL=nomic-embed-text EMBEDDING_DIMENSIONS=768
+pr-index --init
+pr-index --repo example/widgets
+pr-index --retry
+```
+
+Initialization creates the vector extension and tables. Have the database
+administrator provision the extension first if needed. The index binds to
+the provider, model, endpoint setting or AWS region, and dimension count.
+To switch configurations, initialize a fresh database and reindex. Use a
+read-only database role for search.
+
+Run `pr-index` after collection to update all repositories in `REPOS`.
+The command schedules work under `_index/owner/name.json` and holds the
+repository lease during each scan. It embeds redacted Markdown in chunks
+of up to 2,000 characters, omits raw diffs, skips unchanged documents and
+replaces each changed PR in one transaction. Removing a source file does
+not purge the corresponding index rows. Rebuild into a fresh database
+after deletions. On failure, `--retry` resumes pending and failed repositories
+from saved records with a new invocation budget. No GitHub access is needed.
+
+To exercise the real database test, set `PGVECTOR_TEST_DSN` to an **empty
+disposable database** with pgvector available. Run
+`uv run --extra pgvector pytest -q tests/integration/test_pgvector.py`.
+The test creates tables and a failure constraint and leaves them in place.
+Discard the database afterward.
+
+#### Bedrock Knowledge Bases
+
+Set `VECTOR_PROVIDER=bedrock`, `STORAGE_PROVIDER=s3` and
+`INGESTION_PROVIDER=bedrock`. Supply `S3_BUCKET`, `KB_ID` and
+`KB_DATA_SOURCE_ID` and use the collector's managed ingestion path.
+Scope the data source to `kb/`. Bedrock manages embeddings and may charge
+for retrieval. Queries filter on both organization and repository. Each
+hit must match the collector's S3 document location and metadata.
+
+#### Search in Python
+
+```python
+from core.history import History
+from knowledge_base import search_from_env
+
+lookup = search_from_env(History.from_env())
+hits = lookup("example/widgets", "retry handling", top_k=5)
+```
+
+Reuse the callable for the lifetime of a server to share one embedding
+budget. For a single call use `knowledge_base.search(history, repo, query,
+top_k)`. Queries accept up to 4,096 characters and 1–20 hits. Each hit
+contains `repo`, `pr_number`, `text` and `score`. Multiple chunks can
+come from one PR.
