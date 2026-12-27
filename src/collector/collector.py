@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
+from uuid import uuid4
+
+from core.contracts import CollectionConfig, Source
 
 from .records import build_record, estimate_embedding_tokens
 from .storage import Storage
 from .spend_guard import SpendGuard, SpendGuardNotSeeded, SpendLimitExceeded
-from .github_client import DiffUnavailable, GitHubClient
+from .github_client import DiffUnavailable
 from . import metrics, bedrock
 
 NAMESPACE = "PRCollector"
@@ -36,11 +40,16 @@ def _since_iso(now_iso: str, months: int) -> str:
 
 
 @dataclass
-class _Stats:
+class CollectionStats:
     collected: int = 0
     diff_unavailable: int = 0
     diff_from_files_fallback: int = 0
     repos_failed: int = 0
+    repos_locked: int = 0
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.repos_failed or self.repos_locked)
 
 
 def _watermark_after_skips(watermark: str | None, skipped_updated: list[str | None]) -> str | None:
@@ -51,13 +60,21 @@ def _watermark_after_skips(watermark: str | None, skipped_updated: list[str | No
 
 
 def _collect_repo(
-    cfg, gh: GitHubClient, storage: Storage, guard: SpendGuard, redact_fn, org, repo, since_iso, stats: _Stats
+    cfg: CollectionConfig,
+    gh: Source,
+    storage: Storage,
+    guard: SpendGuard | None,
+    redact_fn,
+    org: str,
+    repo: str,
+    since_iso: str,
+    stats: CollectionStats,
 ) -> bool:
     """Save a retry checkpoint and return False if any PR was skipped."""
     ckpt = storage.read_checkpoint(org, repo)
     resume_cursor = ckpt["resume_cursor"]
     watermark = ckpt["watermark"]
-    log.info("repo_start repo=%s/%s resume_cursor=%s watermark=%s", org, repo, resume_cursor, watermark)
+    log.info("repo_start repo=%s/%s resuming=%s", org, repo, resume_cursor is not None)
     max_updated = watermark
     reached_seen = False
     pages = 0
@@ -80,42 +97,36 @@ def _collect_repo(
                 diff_unavailable = False
                 try:
                     diff = gh.get_diff(org, repo, node["number"])
-                except DiffUnavailable as exc:
-                    log.warning("diff_unavailable repo=%s/%s pr=%d reason=%s", org, repo, node["number"], exc.reason)
+                except DiffUnavailable:
+                    log.warning("diff_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
                     try:
                         diff = gh.get_pull_files_patch(org, repo, node["number"])
                         stats.diff_from_files_fallback += 1
                         log.info("diff_from_files_fallback repo=%s/%s pr=%d", org, repo, node["number"])
-                    except DiffUnavailable as fallback_exc:
-                        log.warning(
-                            "files_patch_unavailable repo=%s/%s pr=%d reason=%s",
-                            org,
-                            repo,
-                            node["number"],
-                            fallback_exc.reason,
-                        )
+                    except DiffUnavailable:
+                        log.warning("files_patch_unavailable repo=%s/%s pr=%d", org, repo, node["number"])
                         diff, diff_unavailable = "", True
                 record = build_record(node, diff, redact_fn, diff_unavailable=diff_unavailable)
-                tokens = estimate_embedding_tokens(org, repo, record)
+                tokens = estimate_embedding_tokens(org, repo, record) if guard is not None else 0
                 year = parse_year(node.get("mergedAt"), node.get("createdAt"))
                 storage.write_record(org, repo, year, node["number"], record)
                 stats.collected += 1
                 repo_collected += 1
                 if diff_unavailable:
                     stats.diff_unavailable += 1
-                guard.add_tokens(tokens)
+                if guard is not None:
+                    guard.add_tokens(tokens)
             except SpendLimitExceeded:
                 raise
             except Exception as exc:
                 skipped += 1
                 skipped_updated.append(updated)
                 log.error(
-                    "pr_failed repo=%s/%s pr=%s error=%s: %s",
+                    "pr_failed repo=%s/%s pr=%s error=%s",
                     org,
                     repo,
                     node.get("number"),
                     type(exc).__name__,
-                    exc,
                 )
         if reached_seen:
             break
@@ -141,15 +152,48 @@ def _collect_repo(
     return True
 
 
+def collect_repositories(
+    cfg: CollectionConfig,
+    gh: Source,
+    storage: Storage,
+    guard: SpendGuard | None,
+    redact_fn,
+    now_iso: str,
+    stats: CollectionStats,
+    run_id: str,
+) -> None:
+    since_iso = _since_iso(now_iso, cfg.since_months)
+    # Older injected storage adapters only implement the checkpoint and record methods.
+    store = getattr(storage, "store", None)
+    for repo_full in cfg.repos:
+        org, repo = repo_full.lower().split("/", 1)
+        try:
+            lease = store.lease(org, repo, run_id) if store is not None else nullcontext(True)
+            with lease as acquired:
+                if not acquired:
+                    stats.repos_locked += 1
+                    log.warning("repo_locked repo=%s/%s", org, repo)
+                    continue
+                clean = _collect_repo(cfg, gh, storage, guard, redact_fn, org, repo, since_iso, stats)
+        except SpendLimitExceeded:
+            raise
+        except Exception as exc:
+            stats.repos_failed += 1
+            log.error("repo_failed repo=%s/%s error=%s", org, repo, type(exc).__name__)
+        else:
+            if not clean:
+                stats.repos_failed += 1
+                log.error("repo_failed repo=%s/%s reason=pr_skipped", org, repo)
+
+
 def run(
-    cfg, gh: GitHubClient, storage: Storage, guard: SpendGuard, cw, agent, redact_fn, now_iso: str, *, spend_state
+    cfg, gh: Source, storage: Storage, guard: SpendGuard, cw, agent, redact_fn, now_iso: str, *, spend_state
 ) -> dict:
     """Collect repositories and start ingestion within the configured spend limit.
 
     Verify pending tokens before collection and only reset them once ingestion starts.
     """
-    since_iso = _since_iso(now_iso, cfg.since_months)
-    stats = _Stats()
+    stats = CollectionStats()
     halted = False
     attempted = False
     job_id = None
@@ -166,19 +210,7 @@ def run(
         backlog_verified = True
         try:
             guard.check()
-            for repo_full in cfg.repos:
-                org, repo = repo_full.lower().split("/", 1)
-                try:
-                    clean = _collect_repo(cfg, gh, storage, guard, redact_fn, org, repo, since_iso, stats)
-                except SpendLimitExceeded:
-                    raise
-                except Exception:
-                    stats.repos_failed += 1
-                    log.exception("repo_failed repo=%s/%s", org, repo)
-                else:
-                    if not clean:
-                        stats.repos_failed += 1
-                        log.error("repo_failed repo=%s/%s reason=pr_skipped", org, repo)
+            collect_repositories(cfg, gh, storage, guard, redact_fn, now_iso, stats, uuid4().hex)
         except SpendLimitExceeded as exc:
             halted = True
             log.warning("spend_halt spent_usd=%.2f", exc.spent_usd)
@@ -193,9 +225,9 @@ def run(
             try:
                 spend_state.write_pending_tokens(pending_tokens)
             except Exception:
-                log.exception("spend_state_write_failed")
+                log.error("spend_state_write_failed")
                 state_write_failed = True
-        run_failed = not completed or stats.repos_failed > 0 or state_write_failed
+        run_failed = not completed or stats.failed or state_write_failed
         ingestion_skipped = attempted and job_id is None
         try:
             metrics.emit_many(
@@ -213,13 +245,14 @@ def run(
                 ],
             )
         except Exception:
-            log.exception("metrics_emit_failed")
+            log.error("metrics_emit_failed")
 
     return {
         "collected": stats.collected,
         "diff_unavailable": stats.diff_unavailable,
         "diff_from_files_fallback": stats.diff_from_files_fallback,
         "repos_failed": stats.repos_failed,
+        "repos_locked": stats.repos_locked,
         "halted": halted,
         "ingestion_job_id": job_id,
         "ingestion_skipped": ingestion_skipped,
