@@ -110,9 +110,13 @@ def test_rules(state, monkeypatch):
     with TestClient(create_app()) as c:
         bootstrap(c, state)
         assert c.get(RULES).json()["rules_hash"] == digest
+        assert c.get("/api/rules").json() == [c.get(RULES).json()]
+        assert c.get("/api/rules?approved_only=true").json() == []
+        assert c.get("/api/rules?repo=example/hidden").status_code == 404
         assert c.post(RULES + "/approve", json=dict(rules_hash="0" * 64)).status_code == 409
         assert c.post(RULES + "/approve", json=dict(rules_hash=digest)).is_success
         assert c.get(RULES).json()["approved"]
+        assert c.get("/api/rules?approved_only=true").json()[0]["rules_hash"] == digest
         assert c.delete("/api/repos/" + REPO).is_success
         assert c.get(RULES).status_code == 404
 
@@ -158,6 +162,7 @@ def test_oidc(state, monkeypatch, respx_mock, test_private_key):
             assert c.get("/auth/callback", params=params).status_code == 403
         session = c.get("/api/session").json()
         assert session["role"] == "reader"
+        assert c.get("/api/audit").status_code == 403
         c.headers["X-CSRF-Token"] = session["csrf"]
         assert c.post("/api/repos", json=dict(repo=REPO)).status_code == 403
         assert c.get(RULES).status_code == 404
@@ -319,3 +324,70 @@ def test_cluster_restart_status(state, monkeypatch):
         assert calls == ["POST", "GET"]
         assert c.post("/api/login", json=creds).is_success
         assert c.get("/api/runs").json()[0]["status"] == "succeeded"
+
+
+def test_reports(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    store = History.from_env().store
+    for name in ("1.json", "2.json", "3.json.metadata.json", "bad.json"):
+        store.write("prs/org=example/repo=widgets/year=2025/" + name, b"{}", "application/json")
+    record = dict(
+        repos=[REPO],
+        kind="mine",
+        started_at="2025-04-01T01:00:00+02:00",
+        status="succeeded",
+        cost_basis="generation_estimate",
+        est_cost_usd=1.0,
+        error="private",
+        counts={"ok": 5, "bad": "private"},
+    )
+    for key, extra in {
+        "external": {},
+        "shared": {"repos": [REPO, "example/hidden"]},
+        "invalid": {"repos": []},
+        "local": {"est_cost_usd": None},
+        "unscoped": {"repos": None},
+    }.items():
+        store.write(f"_runs/{key}.json", json.dumps(record | extra).encode(), "application/json")
+    with TestClient(create_app()) as c:
+        assert c.get("/api/stored-runs").status_code == 401
+        bootstrap(c, state)
+        assert c.get("/api/repos?details=true").json()[0]["pr_count"] == 2
+        assert c.get("/api/stored-runs/shared").status_code == 404
+        assert len(c.get("/api/stored-runs").json()) == 2
+        row = c.get("/api/stored-runs/external")
+        assert row.json()["counts"] == {"ok": 5} and "private" not in row.text
+        costs = c.get("/api/costs?breakdown=true").json()
+        assert costs["by_month"] == {"2025-03": 1}
+        assert costs["by_kind"] == {"mine": 1}
+        assert costs["unpriced_runs"] == 1
+        assert c.post("/api/repos", json=dict(repo="example/hidden")).is_success
+        assert c.get("/api/costs?breakdown=true").json()["by_repo"] == {REPO: 1.5, "example/hidden": 0.5}
+        assert c.delete("/api/repos/" + REPO).is_success
+        assert c.get("/api/stored-runs").json() == []
+        assert c.get("/api/stored-runs/external").status_code == 404
+
+
+def test_verify_and_backfill(state, monkeypatch, respx_mock, test_private_key):
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM", test_private_key)
+    respx_mock.post("https://api.github.com/app/installations/3/access_tokens").respond(
+        json={"token": "example", "expires_at": "2050-01-01T00:00:00Z"}
+    )
+    route = respx_mock.get("https://api.github.com/installation/repositories").respond(json={"repositories": []})
+    with TestClient(create_app(lambda *args: True)) as c:
+        bootstrap(c, state)
+        assert c.put("/api/settings", json=dict(GITHUB_APP_ID="2", GITHUB_INSTALLATION_ID="3")).is_success
+        repo = "example/new"
+        body = dict(repo=repo, verify=True, backfill=True, mine=True)
+        assert c.post("/api/repos", json=body).status_code == 422
+        assert len(c.get("/api/repos").json()) == 1
+        route.respond(json={"repositories": [{"full_name": repo.upper()}]})
+        result = c.post("/api/repos", json=body).json()
+        identifier = result["run"]["id"]
+        assert c.get(f"/api/runs/{identifier}").json()["status"] == "succeeded"
+        assert c.post("/api/runs", json=dict(repo=repo, action="mine", confirm_repo=REPO)).status_code == 422
+        events = c.get("/api/audit").json()
+        assert [e["action"] for e in events[:3]] == ["backfill", "save repository", "update settings"]
+        assert events[0]["actor"] == "operator"
+        assert c.delete("/api/repos/" + repo).is_success
+        assert c.get(f"/api/runs/{identifier}").status_code == 404

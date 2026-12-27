@@ -109,3 +109,26 @@ resource "aws_bedrockagent_data_source" "history" {
     }
   }
 }
+
+variable "miner_profile_source_arn" {
+  type        = string
+  default     = null
+  description = "Optional Bedrock model or system inference profile ARN for miner cost attribution."
+  validation {
+    condition     = var.miner_profile_source_arn == null || can(regex("^arn:aws:bedrock:[a-z0-9-]+:[0-9]{0,12}:(foundation-model|inference-profile)/[A-Za-z0-9._:-]+$", var.miner_profile_source_arn))
+    error_message = "Use an explicit Bedrock model or system inference profile ARN."
+  }
+}
+
+resource "aws_bedrock_inference_profile" "miner" {
+  count = var.miner_profile_source_arn == null ? 0 : 1
+  name  = "${var.release}-miner"
+  model_source {
+    copy_from = var.miner_profile_source_arn
+  }
+  tags = { Application = var.release, Component = "miner" }
+}
+
+output "miner_profile_arn" {
+  value = one(aws_bedrock_inference_profile.miner[*].inference_profile_arn)
+}

@@ -6,6 +6,9 @@ mock_provider "aws" {
   mock_data "aws_iam_openid_connect_provider" {
     defaults = { arn = "arn:aws:iam::123456789012:oidc-provider/issuer.example.invalid/id/demo" }
   }
+  mock_resource "aws_sns_topic" {
+    defaults = { arn = "arn:aws:sns:us-east-1:123456789012:example-archive-test-operations" }
+  }
   mock_resource "aws_s3_bucket" {
     defaults = { arn = "arn:aws:s3:::example-archive-test" }
   }
@@ -122,4 +125,41 @@ run "reject_missing_limit" {
     enable_bedrock = true
   }
   expect_failures = [var.embedding_limit_usd]
+}
+
+run "operations" {
+  command = plan
+  variables {
+    enable_bedrock      = true
+    embedding_limit_usd = 5
+    operations_email    = "operator@example.invalid"
+    daily_heartbeat     = true
+  }
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.operations) == 5 &&
+      aws_cloudwatch_metric_alarm.operations["PRsCollected"].statistic == "SampleCount" &&
+      aws_cloudwatch_metric_alarm.operations["PRsCollected"].treat_missing_data == "breaching" &&
+      aws_cloudwatch_metric_alarm.operations["MinerSpendHalt"].treat_missing_data == "notBreaching" &&
+      yamldecode(output.helm_values).env.MINER_METRICS == "true"
+    )
+    error_message = "Notify on failed work, spend stops and missing daily reports."
+  }
+}
+
+run "optional_services" {
+  command = plan
+  variables {
+    account_costs            = true
+    noncurrent_days          = 30
+    miner_profile_source_arn = "arn:aws:bedrock:us-east-1::foundation-model/example"
+  }
+  assert {
+    condition = (
+      length(aws_s3_bucket_lifecycle_configuration.history) == 1 &&
+      strcontains(aws_iam_role_policy.billing[0].policy, "ce:GetCostAndUsage") &&
+      aws_bedrock_inference_profile.miner[0].name == "archive-miner"
+    )
+    error_message = "Requested operational integrations must be provisioned."
+  }
 }

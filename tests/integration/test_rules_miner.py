@@ -113,6 +113,8 @@ def test_rules_disabled_and_busy(setup):
     with h.store.lease("example", "widgets", "test"), pytest.raises(SystemExit):
         __main__.main(MINE)
     factory.return_value.generate.assert_not_called()
+    (key,) = h.store.iter_keys("_runs/")
+    assert json.loads(h.store.read(key))["status"] == "skipped_locked"
     factory.return_value = None
     with pytest.raises(SystemExit):
         __main__.main(MINE)
@@ -194,3 +196,111 @@ def test_rules_retry_includes_later_repositories(setup):
     for name in ["widgets", "tools"]:
         state = h.store.read(PREFIX.replace("widgets", name) + "state.json")
         assert json.loads(state)["status"] == "completed"
+
+
+def budget(monkeypatch, limit="1"):
+    monkeypatch.setenv("AI_INPUT_USD_PER_MILLION", "1")
+    monkeypatch.setenv("AI_OUTPUT_USD_PER_MILLION", "2")
+    monkeypatch.setenv("AI_BUDGET_USD", limit)
+    return ai.Budget("AI")
+
+
+def test_run_includes_consolidation_and_usage(setup, monkeypatch, capsys):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = [
+        reply([RULE, dict(RULE, rule="Include test cases")]),
+        reply([{"category": "testing", "rule": "Write tests", "members": [1, 2]}]),
+    ]
+    __main__.main(MINE)
+    __main__.main(["retry"])
+    (key,) = h.store.iter_keys("_runs/")
+    doc = json.loads(h.store.read(key))
+    assert doc["repos"] == [REPO] and doc["kind"] == "mine" and doc["status"] == "succeeded"
+    assert key == f"_runs/{doc['run_id']}.json"
+    assert doc["ended_at"] >= doc["started_at"]
+    assert doc["counts"] == {
+        "batches": 1,
+        "batches_failed": 0,
+        "consolidation": "ok",
+        "records": 4,
+        "rules": 1,
+        "written": True,
+    }
+    assert doc["input_tokens"] == 40 and doc["output_tokens"] == 20
+    assert doc["cost_basis"] == "generation_estimate"
+    assert doc["est_cost_usd"] == json.loads(capsys.readouterr().out)["est_cost_usd"] == 0.00008
+
+
+def test_failed_call_records_only_known_usage(setup, monkeypatch, capsys):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch)
+    model.generate.side_effect = [
+        reply([RULE, dict(RULE, rule="Include test cases")]),
+        RuntimeError("SENSITIVE"),
+    ]
+    with pytest.raises(SystemExit):
+        __main__.main(MINE)
+    (key,) = h.store.iter_keys("_runs/")
+    raw = h.store.read(key)
+    assert b"SENSITIVE" not in raw and "SENSITIVE" not in capsys.readouterr().err
+    doc = json.loads(raw)
+    assert doc["status"] == "failed" and doc["counts"]["consolidation"] == "failed"
+    assert doc["est_cost_usd"] is None and doc["input_tokens"] == 20
+    assert not h.store.read(PREFIX + "rules.json")
+
+
+@pytest.mark.parametrize("metrics", [True, False])
+def test_spend_halt_metric_is_opt_in(setup, monkeypatch, metrics):
+    h, factory = setup
+    model = factory.return_value
+    model.budget = budget(monkeypatch, "0.000001")
+    model.generate.side_effect = model.budget.reserve
+    client = Mock()
+    monkeypatch.setattr("rules_miner.reporting.aws_client", client)
+    monkeypatch.setenv("MINER_METRICS", str(metrics))
+    with pytest.raises(SystemExit):
+        __main__.main(MINE)
+    (key,) = h.store.iter_keys("_runs/")
+    doc = json.loads(h.store.read(key))
+    assert doc["status"] == "spend_halted" and doc["est_cost_usd"] == 0
+    assert doc["counts"]["batches_failed"] == 1
+    if metrics:
+        client.return_value.put_metric_data.assert_called_once_with(
+            Namespace="PRCollector", MetricData=[{"MetricName": "MinerSpendHalt", "Value": 1, "Unit": "Count"}]
+        )
+    else:
+        client.assert_not_called()
+
+
+def test_eval_reports_zero_coverage_without_supported_rules(setup, capsys):
+    h, factory = setup
+    factory.return_value.generate.return_value = reply([])
+    holdout.main(["--repo", REPO, "--cutoff", "2025-01-04"])
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["rules"] == doc["covered"] == doc["recall"] == 0
+    assert doc["asks"] == 1 and doc["input_tokens"] == 20
+    assert doc["est_cost_usd"] is None
+    factory.return_value.generate.assert_called_once()
+    assert not list(h.store.iter_keys("_runs/"))
+    with pytest.raises(SystemExit):
+        holdout.main(["--repo", REPO, "--cutoff", "2024-01-01"])
+
+
+def test_reporting_failure_does_not_block_publication(setup, monkeypatch, caplog):
+    h, _ = setup
+    write = h.store.write
+
+    def deny_reports(key, data, content_type):
+        if key.startswith("_runs/"):
+            raise PermissionError("SENSITIVE")
+        write(key, data, content_type)
+
+    monkeypatch.setattr(History, "from_env", lambda: h)
+    monkeypatch.setattr(h.store, "write", deny_reports)
+    __main__.main(MINE)
+    assert json.loads(h.store.read(PREFIX + "state.json"))["status"] == "completed"
+    assert h.store.read(PREFIX + "rules.json")
+    assert "Could not save mining run" in caplog.text and "SENSITIVE" not in caplog.text

@@ -1,6 +1,11 @@
 name: PR review advisor
 on:
   workflow_call:
+    inputs:
+      runner:
+        description: Trusted Linux runner label with Python 3.9+ and HTTPS access to MCP
+        type: string
+        default: ubuntu-latest
     secrets:
       MCP_BEARER_TOKEN:
         required: false
@@ -17,7 +22,7 @@ jobs:
     concurrency:
       group: pr-history-advisor-${{ github.repository }}-${{ github.event.number }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 3
     continue-on-error: true
     steps:
@@ -25,6 +30,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ENABLE_AI_REVIEW: ${{ vars.ENABLE_AI_REVIEW == 'true' }}
+          ENABLE_SIMILAR_PRS: ${{ vars.ENABLE_SIMILAR_PRS == 'true' }}
           MCP_URL: ${{ vars.MCP_URL }}
           MCP_BEARER_TOKEN: ${{ secrets.MCP_BEARER_TOKEN }}
         shell: bash
@@ -37,6 +43,7 @@ jobs:
           import os
           import re
           import unicodedata
+          from functools import cache
           from urllib.parse import urlsplit
           from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -134,10 +141,50 @@ jobs:
               return findings
 
 
-          def review(github, repo, number, doc):
+          def warn(message):
+              # Use fixed messages only. Exceptions can contain secrets and workflow commands.
+              print(f"::warning title=PR review advisor::{message}")
+              if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+                  try:
+                      with open(summary, "a", encoding="utf-8") as stream:
+                          print(f"- **PR review advisor** {message}", file=stream)
+                  except OSError:
+                      pass
+
+
+          RELATED = "\n\n<!-- pr-history-collector:similar:v1 "
+
+
+          def similar_section(repo, number, pr, changes, previous):
+              # Cache empty searches too. Both commits affect the changed paths.
+              identity = [repo, number, pr["head"]["sha"], pr["base"]["sha"], pr["title"]]
+              key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+              prefix = f"{key} -->"
+              if previous.startswith(prefix):
+                  # Rebuild links from numbers only. Never forward arbitrary Markdown.
+                  numbers = [int(n) for n in re.findall(r"\[PR ([0-9]{1,19})\]", previous)]
+                  if len(numbers) > 3 or any(not 0 < n < 2**63 or n == number for n in numbers):
+                      raise ValueError
+              else:
+                  paths = [f["filename"] for f in changes() if 0 < len(f["filename"]) <= MAX_PATH_CHARS]
+                  rows = mcp("get_similar_prs", repo=repo, title=pr["title"], files_changed=paths)["result"]
+                  if not isinstance(rows, list) or len(rows) > 5:
+                      raise ValueError
+                  numbers = []
+                  for row in rows:
+                      n = row["number"]
+                      if row.get("truncated") or row["repo"] != repo.lower() or type(n) is not int or not 0 < n < 2**63:
+                          raise ValueError
+                      if n != number and n not in numbers:
+                          numbers.append(n)
+              links = [f"[PR {n}](https://github.com/{repo}/pull/{n})" for n in numbers[:3]]
+              return RELATED + prefix + ("\nSimilar pull requests · " + ", ".join(links) if links else "")
+
+
+          def review(changes, repo, number, doc):
               files = []
               remaining = MAX_PATCH_CHARS
-              for change in github(f"pulls/{number}/files?per_page={MAX_FILES}"):
+              for change in changes():
                   patch = change.get("patch")
                   name = change["filename"]
                   if patch and len(patch) <= remaining and 0 < len(name) <= MAX_PATH_CHARS and added_lines(patch):
@@ -149,10 +196,24 @@ jobs:
                   return []
               result = mcp("review_changes", repo=repo, rules_hash=doc["rules_hash"], files=files)
               findings = checked_findings(result["findings"], files, len(doc["rules"]))
-              locations = []
+              references = []
               for rule, index, line in findings:
                   # GitHub diff anchors identify the file without reproducing untrusted paths.
                   digest = hashlib.sha256(files[index]["filename"].encode()).hexdigest()
+                  references.append([rule, digest, line])
+              return references
+
+
+          def review_links(repo, number, doc, references):
+              # Reconstruct cached findings from approved text and bounded identifiers only.
+              if not isinstance(references, list) or len(references) > 5:
+                  raise ValueError
+              locations = []
+              for rule, digest, line in references:
+                  if type(rule) is not int or not 0 <= rule < min(MAX_RULES, len(doc["rules"])):
+                      raise ValueError
+                  if not re.fullmatch("[a-f0-9]{64}", digest) or type(line) is not int or not 0 < line < 100_000_000:
+                      raise ValueError
                   link = f"https://github.com/{repo}/pull/{number}/files#diff-{digest}R{line}"
                   locations.append((doc["rules"][rule], f"[Changed file, line {line}]({link})"))
               return locations
@@ -240,39 +301,55 @@ jobs:
               path = f"issues/{number}/comments"
               doc = guidance(repo)
               previous = find_comment(github, path)
-              if not previous and doc is None:
+              include_similar = os.getenv("ENABLE_SIMILAR_PRS") == "true"
+              if not previous and doc is None and not include_similar:
                   return
               pr = github(f"pulls/{number}")
               if pr["state"] != "open" or pr["head"]["sha"] != sha or pr["head"]["repo"]["full_name"] != repo:
                   return
+
+              @cache
+              def changes():
+                  return github(f"pulls/{number}/files?per_page={MAX_FILES}")[:MAX_FILES]
+
+              old_body, _, old_section = (previous["body"] if previous else "").partition(RELATED)
+              section = ""
+              if include_similar:
+                  try:
+                      section = similar_section(repo, number, pr, changes, old_section)
+                  except Exception:
+                      warn("Similar PR lookup failed. Check the vector provider, MCP access and search budget.")
+              if not previous and doc is None and not section:
+                  return
               locations = None
               stamp = ""
-              if doc and doc.get("ai_review") is True and os.getenv("ENABLE_AI_REVIEW") == "true":
+              ai_requested = os.getenv("ENABLE_AI_REVIEW") == "true"
+              if doc and ai_requested and doc.get("ai_review") is not True:
+                  warn("AI review unavailable. Check the MCP server opt-in and generation settings.")
+              if doc and ai_requested and doc.get("ai_review") is True:
                   base = pr["base"]["sha"]
                   if not re.fullmatch("[0-9a-f]{40}", base):
                       return
-                  snapshot = f"\n\n<!-- pr-history-collector:review:v1 {sha} {base} {doc['rules_hash']}"
-                  flagged = snapshot + " flagged -->"
-                  empty = snapshot + " empty -->"
-                  if previous and previous["body"].endswith(flagged):
-                      return
-                  if previous and previous["body"].endswith(empty):
-                      # Title edits can change checklist ranking without requiring another model call.
+                  snapshot = f"\n\n<!-- pr-history-collector:review:v2 {sha} {base} {doc['rules_hash']} "
+                  _, found, cached = old_body.partition(snapshot)
+                  try:
+                      if found and cached.endswith(" -->"):
+                          references = json.loads(cached.removesuffix(" -->"))
+                      else:
+                          references = review(changes, repo, number, doc)
+                      locations = review_links(repo, number, doc, references)
+                      stamp = snapshot + json.dumps(references) + " -->"
+                  except Exception:
+                      # An uncached fallback permits another attempt on the next event.
                       locations = []
-                      stamp = empty
-                  else:
-                      try:
-                          locations = review(github, repo, number, doc)
-                          stamp = flagged if locations else empty
-                      except Exception:
-                          # An uncached fallback permits another attempt on the next event.
-                          locations = []
+                      warn("AI review failed. Falling back to title matching. Check MCP, model access and budget.")
               body = checklist(repo, sha, pr["title"], doc, locations) + stamp
+              body += section
               if previous and previous["body"] == body:
                   return
               if guidance(repo) != doc:
                   return
-              if locations is not None:
+              if locations is not None or include_similar or old_section:
                   latest = github(f"pulls/{number}")
                   if (
                       latest["state"] != "open"
@@ -292,8 +369,7 @@ jobs:
               try:
                   run()
               except Exception:
-                  # Network errors can contain secrets or attacker-controlled workflow commands.
-                  print("Review advisor skipped because guidance or GitHub data was unavailable or invalid.")
+                  warn("Review skipped. Check the MCP endpoint, approved guidance and GitHub permissions.")
 
 
           if __name__ == "__main__":

@@ -81,6 +81,8 @@ function showGate(state) {
   const form = $("#auth");
   form.reset();
   $("#candidate").replaceChildren();
+  $("#expenses").replaceChildren();
+  $("#events").replaceChildren();
   form.hidden = !state.local;
   $("#oidc").hidden = !state.oidc;
   $("#bootstrap").hidden = form.elements.secret.disabled = !state.bootstrap;
@@ -116,6 +118,8 @@ async function connect(state) {
   $("#shell").hidden = false;
   $("#user").textContent = session.username;
   $("#role").textContent = admin() ? "Administrator" : "Reader · view only";
+  $('nav a[href="#audit"]').hidden = !admin();
+  $("#events").replaceChildren();
   renderRepos();
   renderSettings();
   renderRuns();
@@ -138,7 +142,7 @@ async function showCost() {
 async function navigate() {
   if ($("#shell").hidden) return;
   const links = [...document.querySelectorAll("nav a")];
-  const current = links.find(link => link.hash === location.hash) || links[0];
+  const current = links.find(link => !link.hidden && link.hash === location.hash) || links[0];
   for (const link of links) {
     $(link.hash).hidden = link !== current;
     if (link === current) link.setAttribute("aria-current", "page");
@@ -148,6 +152,16 @@ async function navigate() {
   $("#add").hidden = !admin() || !["#overview", "#repositories"].includes(current.hash);
   window.scrollTo(0, 0);
   if (current.hash === "#rules") await showRules();
+  if (current.hash === "#runs") await showRecords();
+  if (current.hash === "#audit") await showEvents();
+  if (current.hash === "#costs") await showExpenses();
+  if (current.hash === "#repositories") {
+    const rows = await request("repos?details=true");
+    for (const item of document.querySelectorAll("#list [data-repo]")) {
+      const row = rows.find(entry => entry.repo === item.dataset.repo);
+      if (row) item.textContent = row.pr_count + " PRs";
+    }
+  }
 }
 
 window.onhashchange = () => navigate().catch(error => message(error.message));
@@ -156,6 +170,7 @@ $("#reload").onclick = () => perform(() => connect());
 function edit(repo) {
   $("#repoTitle").textContent = repo ? "Edit repository" : "Add repository";
   const {mine, repo: name} = $("#repository").elements;
+  $("#repository").reset();
   mine.checked = !!repo?.mine;
   name.value = repo?.repo || "";
   name.readOnly = !!repo;
@@ -167,21 +182,22 @@ $("#add").onclick = () => edit();
 $("#cancel").onclick = () => dialog.close();
 $("#repository").onsubmit = event => {
   event.preventDefault();
-  const {repo, mine} = event.target.elements;
+  const {repo, mine, verify, backfill} = event.target.elements;
   perform(async () => {
     const name = repo.value.trim().toLowerCase().replace(/\.git$/, "");
     if (!repo.readOnly && repos.some(item => item.repo === name)) {
       throw new Error("Already configured. Use Edit to change mining.");
     }
-    await saveRepo({repo: name, mine: mine.checked});
+    await saveRepo({repo: name, mine: mine.checked, verify: verify.checked, backfill: backfill.checked});
   });
 };
 
 async function saveRepo(repo) {
-  await request("repos", "POST", {...repo, selected: true});
+  const result = await request("repos", "POST", {...repo, selected: true});
   dialog.close();
   await connect();
-  $("#notice").textContent = "Selected " + repo.repo;
+  if (result.run) location.hash = "runs";
+  $("#notice").textContent = "Selected " + repo.repo + (result.run ? " · Started backfill #" + result.run.id : "");
 }
 
 function renderRepos() {
@@ -194,6 +210,7 @@ function renderRepos() {
     else select.add(new Option("No repositories", ""));
     select.disabled = !selected;
   }
+  if (selected) review.add(new Option("All repositories", "*"));
   const list = $("#list");
   list.replaceChildren();
   if (!selected) list.append(node("p", "No repositories configured.", "empty"));
@@ -201,7 +218,9 @@ function renderRepos() {
     const row = node("div", "", "row item");
     const name = node("div", repo.repo, "name");
     name.append(node("small", repo.mine ? "Mining enabled" : "Mining off"));
-    row.append(name);
+    const count = node("small", "PR count unavailable");
+    count.dataset.repo = repo.repo;
+    row.append(name, count);
     if (repo.selected) row.append(node("span", "Selected", "badge succeeded"));
     else if (admin()) row.append(button("Select", () => saveRepo(repo)));
     if (admin()) row.append(
@@ -241,7 +260,14 @@ function readiness() {
 }
 target.onchange = action.onchange = readiness;
 $("#start").onclick = () => perform(async () => {
-  const run = await request("runs", "POST", {repo: target.value, action: action.value});
+  const body = {repo: target.value, action: action.value};
+  if (body.action.endsWith("mine")) {
+    body.confirm_repo = prompt("Mining sends review data to the configured model and may incur charges. Type " +
+      body.repo + " to confirm.");
+    if (body.confirm_repo === null) return;
+    if (body.confirm_repo !== body.repo) throw new Error("Repository name did not match. No run started.");
+  }
+  const run = await request("runs", "POST", body);
   runs.unshift(run);
   renderRuns();
   location.hash = "runs";
@@ -300,13 +326,95 @@ async function refreshRuns() {
     if (session !== owner) return;
     runs = latest;
     renderRuns();
-    if (!runs.some(run => run.status === "running")) await showCost();
+    if (!runs.some(run => run.status === "running")) {
+      await showCost();
+      if (location.hash === "#runs") await showRecords();
+      if (location.hash === "#costs") await showExpenses();
+    }
   } catch (error) {
     message(error.message + " Use Refresh to resume updates.");
   }
 }
 
-review.onchange = () => perform(showRules);
+const usd = value => value == null ? "Unavailable" : "$" + value.toFixed(6);
+
+async function report(selector, path, render) {
+  const container = $(selector);
+  const owner = session;
+  container.textContent = "Loading…";
+  try {
+    const data = await request(path);
+    if (owner !== session) return;
+    container.replaceChildren();
+    render(container, data);
+    if (!container.childElementCount) container.textContent = "No records yet.";
+  } catch (error) {
+    container.textContent = "Unavailable. Refresh to retry.";
+    throw error;
+  }
+}
+
+function showRecords() {
+  return report("#records", "stored-runs", (container, rows) => {
+    for (const run of rows) {
+      const item = node("details", "");
+      const summary = node("summary", "", "row");
+      summary.append(node("strong", run.kind), node("span", run.repos.join(", "), "name"),
+        node("time", run.started_at || "Unknown start"), node("span", run.status, "badge"));
+      item.append(summary, node("p", run.run_id),
+        node("small", "Trigger " + (run.trigger || "unknown") + " · Job " + (run.job_name || "unknown")),
+        node("small", "Ended " + (run.ended_at || "—") +
+          (run.started_at && run.ended_at ? " · " + Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 1000) + "s" : "")),
+        node("small", "Tokens in " + (run.input_tokens ?? "—") + " · out " + (run.output_tokens ?? "—")),
+        node("small", "Estimate " + usd(run.est_cost_usd) + " · " + (run.cost_basis || "No pricing basis")));
+      for (const [key, value] of Object.entries(run.counts)) item.append(node("small", key + " · " + value));
+      container.append(item);
+    }
+  });
+}
+
+function showExpenses() {
+  return report("#expenses", "costs?breakdown=true", (container, data) => {
+    if (admin() && data.account_reporting) {
+      const rows = node("div", "");
+      const show = async () => {
+        if (!confirm("Query AWS Cost Explorer for the whole account? AWS may charge for this request.")) return;
+        const owner = session;
+        const records = await request("account-costs");
+        if (session !== owner) return;
+        rows.textContent = records.length ? "" : "No matching service charges.";
+        for (const item of records) {
+          rows.append(node("p", item.month + " · " + item.service + " · " + usd(item.usd)));
+        }
+      };
+      container.append(button("View account charges · last 3 months", show), rows);
+    }
+    container.append(node("strong", usd(data.total)), node("small", data.unpriced_runs + " runs without estimates"));
+    for (const [key, title] of Object.entries({by_month: "Month (UTC)", by_repo: "Repository",
+      by_kind: "Action", by_basis: "Pricing basis"})) {
+      const entries = Object.entries(data[key]);
+      if (entries.length) container.append(node("h3", title, "item"));
+      for (const [name, value] of entries.sort()) {
+        const row = node("div", "", "row");
+        row.append(node("span", name), node("code", usd(value)));
+        container.append(row);
+      }
+    }
+  });
+}
+
+function showEvents() {
+  return report("#events", "audit", (container, events) => {
+    for (const event of events) {
+      const item = node("div", "", "item");
+      item.append(node("strong", [event.action, event.repo].filter(Boolean).join(" · ")),
+        node("small", [event.actor, event.source, date(event.at)].join(" · ")), node("small", event.details));
+      container.append(item);
+    }
+  });
+}
+
+review.onchange = $("#approved").onchange = () => perform(showRules);
 async function showRules() {
   const version = ++reviewVersion;
   const container = $("#candidate");
@@ -314,21 +422,25 @@ async function showRules() {
     container.textContent = "Configure a repository to review rules.";
     return;
   }
-  const path = "repos/" + review.value + "/rules";
+  const query = new URLSearchParams({approved_only: $("#approved").checked});
+  if (review.value !== "*") query.set("repo", review.value);
   container.textContent = "Loading rules…";
-  let doc;
+  let docs;
   try {
-    doc = await request(path);
+    docs = await request("rules?" + query);
   } catch (error) {
     container.textContent = "Rules unavailable. Refresh to try again.";
     throw error;
   }
   if (version !== reviewVersion) return;
-  if (!doc.rules) {
-    container.textContent = "No verified candidate. Enable mining and run Mine rules to generate one.";
-    return;
-  }
-  container.replaceChildren(node("h2", doc.approved ? "Approved rules" : "Pending review"),
+  container.replaceChildren();
+  if (!docs.length) container.textContent = "No verified rules match this selection.";
+  for (const doc of docs) renderCandidate(container, doc);
+}
+
+function renderCandidate(container, doc) {
+  const path = "repos/" + doc.repo + "/rules";
+  container.append(node("h2", doc.repo + (doc.approved ? " · Approved rules" : " · Pending review"), "item"),
     node("small", "Generated " + doc.generated_at + " · Hash " + doc.rules_hash));
   for (const rule of doc.rules) {
     const item = node("div", "", "item");

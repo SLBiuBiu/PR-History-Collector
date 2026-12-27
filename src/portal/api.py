@@ -1,11 +1,9 @@
-import json
-import math
 import os
 from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,24 +11,30 @@ from fastapi.staticfiles import StaticFiles
 from collector.repo_config import parse_repo
 from core.history import History
 from providers.storage import make_store
-from rules_miner.rules_store import _verified, approve_rules, approved_rules
+from rules_miner.rules_store import approve_rules
 
+from . import billing
 from .auth import Auth, Input, admin, require
 from .jobs import COMMANDS, enqueue, local_runner
 from .kubernetes import KubernetesRunner
 from .settings import environment, save, settings, storage
-from .state import State
+from .state import State, audit
+from .reports import breakdown, candidate, pr_count, stored_run, stored_runs
+from .visibility import check_visibility
 
 
 class Repository(Input):
     repo: str
     mine: bool = False
     selected: bool = True
+    verify: bool = False
+    backfill: bool = False
 
 
 class Run(Input):
     action: str
     repo: str
+    confirm_repo: str | None = None
 
 
 class Approval(Input):
@@ -98,33 +102,71 @@ def create_app(runner=None):
         return JSONResponse({"detail": message}, 422)
 
     auth.register(app)
+    billing.register(app)
 
     @app.get("/healthz")
     def health():
         return {"ok": True}
 
-    @app.get("/api/repos", dependencies=[Depends(require)])
-    def repositories():
+    def scope():
         with state.connect() as db:
-            return [
+            return [row[0] for row in db.execute("SELECT repo FROM repos ORDER BY repo")]
+
+    @app.get("/api/audit", dependencies=[Depends(admin)])
+    def events(limit: int = Query(100, ge=1, le=500)):
+        with state.connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]
+
+    @app.get("/api/repos", dependencies=[Depends(require)])
+    def repositories(details: bool = False):
+        with state.connect() as db:
+            rows = [
                 dict(repo=row["repo"], mine=bool(row["mine"]), selected=bool(row["selected"]))
                 for row in db.execute("SELECT * FROM repos ORDER BY repo")
             ]
+        if details and rows:
+            with history_for([row["repo"] for row in rows]) as history:
+                for row in rows:
+                    row["pr_count"] = pr_count(history, row["repo"])
+        return rows
 
-    @app.post("/api/repos", dependencies=[Depends(admin)])
-    def upsert(body: Repository):
+    @app.post("/api/repos")
+    def upsert(body: Repository, background: BackgroundTasks, user=Depends(admin)):
         body.repo = canonical(body.repo)
+        if body.verify or body.backfill:
+            with state.connect() as db:
+                config = settings(db)
+            if body.backfill and (missing := config["missing"]["backfill"]):
+                raise HTTPException(422, "Check " + ", ".join(missing))
+            if body.verify:
+                check_visibility(body.repo, config["values"])
         with state.connect() as db:
             if body.selected:
                 db.execute("UPDATE repos SET selected=0")
             db.execute("INSERT OR REPLACE INTO repos VALUES(?,?,?)", (body.repo, body.mine, body.selected))
-        return body
+            audit(
+                db,
+                user,
+                "save repository",
+                body.repo,
+                f"mine={body.mine}, selected={body.selected}, verified={body.verify}",
+            )
+        result = body.model_dump(exclude={"verify", "backfill"})
+        if body.backfill:
+            try:
+                result["run"] = run(Run(repo=body.repo, action="backfill"), background, user)
+            except HTTPException as exc:
+                raise HTTPException(
+                    exc.status_code, f"Repository saved. Backfill failed to start. {exc.detail}"
+                ) from None
+        return result
 
-    @app.delete("/api/repos/{owner}/{name}", dependencies=[Depends(admin)])
-    def remove(owner: str, name: str):
+    @app.delete("/api/repos/{owner}/{name}")
+    def remove(owner: str, name: str, user=Depends(admin)):
         with state.connect() as db:
             repo = configured(db, f"{owner}/{name}")["repo"]
             db.execute("DELETE FROM repos WHERE repo=?", (repo,))
+            audit(db, user, "remove repository", repo)
         return {"repo": repo}
 
     @app.get("/api/settings", dependencies=[Depends(require)])
@@ -132,10 +174,11 @@ def create_app(runner=None):
         with state.connect() as db:
             return settings(db)
 
-    @app.put("/api/settings", dependencies=[Depends(admin)])
-    def update(body: dict[str, str]):
+    @app.put("/api/settings")
+    def update(body: dict[str, str], user=Depends(admin)):
         with state.connect() as db:
             save(db, body)
+            audit(db, user, "update settings", details=", ".join(sorted(body)))
             return settings(db)
 
     @app.get("/api/runs", dependencies=[Depends(require)])
@@ -148,32 +191,72 @@ def create_app(runner=None):
                 for row in db.execute("SELECT runs.* FROM runs JOIN repos USING(repo) ORDER BY id DESC LIMIT 100")
             ]
 
-    @app.post("/api/runs", status_code=202, dependencies=[Depends(admin)])
-    def run(body: Run, background: BackgroundTasks):
+    @app.get("/api/runs/{run_id}", dependencies=[Depends(require)])
+    def job(run_id: int):
+        if hasattr(runner, "reconcile"):
+            runner.reconcile(state)
+        with state.connect() as db:
+            row = db.execute("SELECT runs.* FROM runs JOIN repos USING(repo) WHERE id=?", (str(run_id),)).fetchone()
+            if not row:
+                raise HTTPException(404, "Run unavailable")
+            return dict(row)
+
+    @app.get("/api/stored-runs", dependencies=[Depends(require)])
+    def records(limit: int = Query(100, ge=1, le=500)):
+        if not (repos := scope()):
+            return []
+        with history_for(repos) as history:
+            return sorted(stored_runs(history), key=lambda row: (row["started_at"] or "", row["run_id"]), reverse=True)[
+                :limit
+            ]
+
+    @app.get("/api/stored-runs/{run_id}", dependencies=[Depends(require)])
+    def record(run_id: str):
+        if repos := scope():
+            with history_for(repos) as history:
+                if row := stored_run(history, run_id):
+                    return row
+        raise HTTPException(404, "Run unavailable")
+
+    @app.post("/api/runs", status_code=202)
+    def run(body: Run, background: BackgroundTasks, user=Depends(admin)):
         if body.action not in COMMANDS:
             raise HTTPException(422, "Unknown action")
         with state.connect() as db:
             repo = configured(db, body.repo)
+            if body.confirm_repo is not None and body.confirm_repo != repo["repo"]:
+                raise HTTPException(422, "Repository confirmation must match")
             if body.action.endswith("mine") and not repo["mine"]:
                 raise HTTPException(409, "Enable mining for this repository")
             config = settings(db)
         if missing := config["missing"][body.action]:
             raise HTTPException(422, "Check " + ", ".join(missing))
         env = environment(body.action, repo["repo"], config)
-        return enqueue(state, background, runner, body.action, repo["repo"], env)
+        return enqueue(state, background, runner, body.action, repo["repo"], env, user)
+
+    @app.get("/api/rules", dependencies=[Depends(require)])
+    def catalog(repo: str | None = None, approved_only: bool = False):
+        if repo is not None:
+            with state.connect() as db:
+                repos = [configured(db, repo)["repo"]]
+        else:
+            repos = scope()
+        if not repos:
+            return []
+        with history_for(repos) as history:
+            return [
+                doc for name in repos if (doc := candidate(history, name)) and (not approved_only or doc["approved"])
+            ]
 
     @app.get("/api/repos/{owner}/{name}/rules", dependencies=[Depends(require)])
     def rules(owner: str, name: str):
         with state.connect() as db:
             repo = configured(db, f"{owner}/{name}")["repo"]
         with history_for([repo]) as history:
-            doc = _verified(history, repo)
-            if doc:
-                doc["approved"] = bool(approved_rules(history, repo))
-            return doc
+            return candidate(history, repo)
 
-    @app.post("/api/repos/{owner}/{name}/rules/approve", dependencies=[Depends(admin)])
-    def approve(owner: str, name: str, body: Approval):
+    @app.post("/api/repos/{owner}/{name}/rules/approve")
+    def approve(owner: str, name: str, body: Approval, user=Depends(admin)):
         with state.connect() as db:
             repo = configured(db, f"{owner}/{name}")["repo"]
         with history_for([repo]) as history:
@@ -181,29 +264,18 @@ def create_app(runner=None):
                 approve_rules(history, repo, body.rules_hash)
             except (ValueError, RuntimeError):
                 raise HTTPException(409, "Refresh and review the current candidate") from None
+        with state.connect() as db:
+            audit(db, user, "approve rules", repo, body.rules_hash)
         return {"approved": True}
 
     @app.get("/api/costs", dependencies=[Depends(require)])
-    def costs():
-        with state.connect() as db:
-            repos = {row[0] for row in db.execute("SELECT repo FROM repos")}
-        amounts = []
-        if repos and os.getenv("INGESTION_PROVIDER") == "bedrock":
+    def costs(breakdown_requested: bool = Query(False, alias="breakdown")):
+        result = breakdown([])
+        if (breakdown_requested or os.getenv("INGESTION_PROVIDER") == "bedrock") and (repos := scope()):
             with history_for(repos) as history:
-                for key in history.store.iter_keys("_runs/"):
-                    if key.endswith(".json"):
-                        record = json.loads(history.store.read(key))
-                        cost = record.get("est_cost_usd")
-                        if (
-                            record.get("cost_basis") == "embedding_estimate"
-                            and record.get("repos")
-                            and set(record["repos"]) <= repos
-                            and type(cost) in (float, int)
-                            and math.isfinite(cost)
-                            and cost >= 0
-                        ):
-                            amounts.append(cost)
-        return {"estimated_usd": sum(amounts) if amounts else None}
+                result = breakdown(stored_runs(history))
+        result["account_reporting"] = billing.enabled()
+        return result if breakdown_requested else {"estimated_usd": result["estimated_usd"]}
 
     app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True))
     return app

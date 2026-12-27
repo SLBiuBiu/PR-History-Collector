@@ -129,3 +129,21 @@ def test_explicit_mcp_pgvector():
     assert all(env[key]["value"] == value for key, value in settings.items())
     for key in ["PGVECTOR_DSN", "OPENAI_API_KEY"]:
         assert env[key]["valueFrom"]["secretKeyRef"] == dict(name="reader", key=key)
+
+
+def test_optional_operator_services():
+    docs = render(
+        existingSecret="worker-credentials",
+        secretKeys=["GITHUB_PRIVATE_KEY_PEM"],
+        portal=dict(origin="https://history.example.org", verifyGithub=True, accountCosts=True),
+        endpoints=dict(portal=dict(host="history.example.org", ingressClass="private", tlsSecret="tls-cert")),
+        externalSecrets=dict(worker=dict(store="history", keys={"GITHUB_PRIVATE_KEY_PEM": "app-key"})),
+        jobPolicy=True,
+    )
+    env = docs["demo-portalDeployment"]["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert "GITHUB_PRIVATE_KEY_PEM" in {e["name"] for e in env}
+    assert docs["demo-portalIngress"]["spec"]["tls"][0]["secretName"] == "tls-cert"
+    assert docs["worker-credentialsExternalSecret"]["spec"]["data"][0]["remoteRef"]["key"] == "app-key"
+    policy = docs["default-demo-jobsValidatingAdmissionPolicy"]["spec"]
+    assert policy["failurePolicy"] == "Fail" and "default:demo-portal" in policy["matchConditions"][0]["expression"]
+    assert docs["default-demo-jobsValidatingAdmissionPolicyBinding"]["spec"]["validationActions"] == ["Deny"]

@@ -56,7 +56,7 @@ def worker_env(action, repo, env, secret, keys):
     else:
         if action.endswith("mine"):
             prefix = "AI"
-            names.update({"MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
+            names.update({"MINER_METRICS", "MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
         else:
             prefix = "EMBEDDING"
             names.add("VECTOR_PROVIDER")

@@ -1,0 +1,68 @@
+{{- if .Values.jobPolicy }}
+{{- $name := printf "%s-%s-jobs" .Release.Namespace .Release.Name }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: portal
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:{{ .Release.Name }}-portal'"
+  variables:
+    - name: pod
+      expression: object.spec.template.spec
+    - name: worker
+      expression: variables.pod.containers[0]
+  validations:
+    - expression: >-
+        request.namespace == '{{ .Release.Namespace }}' &&
+        variables.pod.serviceAccountName == '{{ .Release.Name }}-worker' &&
+        variables.pod.automountServiceAccountToken == false &&
+        variables.pod.containers.size() == 1 &&
+        !has(variables.pod.initContainers) && (!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) &&
+        (!has(variables.pod.hostPID) || !variables.pod.hostPID) && (!has(variables.pod.hostIPC) || !variables.pod.hostIPC)
+      message: Expected an isolated worker.
+    - expression: >-
+        variables.worker.image == '{{ .Values.image }}' &&
+        !has(variables.worker.args) && !has(variables.worker.envFrom) &&
+        !has(variables.worker.lifecycle) &&
+        variables.worker.command.size() >= 5 &&
+        variables.worker.command[0] == 'python' && variables.worker.command[1] == '-I' &&
+        variables.worker.command[2] == '-m' && variables.worker.command[3] == 'portal.worker' &&
+        variables.worker.command[4] in ['collector','rules_miner','knowledge_base'] &&
+        variables.worker.securityContext.allowPrivilegeEscalation == false &&
+        'ALL' in variables.worker.securityContext.capabilities.drop
+      message: Only the configured worker command and image are permitted.
+    - expression: >-
+        variables.worker.env.all(e, !has(e.valueFrom) ||
+          (has(e.valueFrom.secretKeyRef) &&
+           e.valueFrom.secretKeyRef.name == {{ .Values.existingSecret | toJson }} &&
+           e.valueFrom.secretKeyRef.key == e.name && e.name in {{ .Values.secretKeys | toJson }}))
+      message: Only configured worker credentials are permitted.
+    - expression: >-
+        {{- if eq .Values.storage.provider "filesystem" }}
+        variables.pod.volumes.size() == 1 &&
+        variables.pod.volumes[0].persistentVolumeClaim.claimName == '{{ .Release.Name }}-history' &&
+        variables.worker.volumeMounts.size() == 1 &&
+        variables.worker.volumeMounts[0].mountPath == '/history' &&
+        !has(variables.worker.volumeMounts[0].subPath) && !has(variables.worker.volumeMounts[0].subPathExpr)
+        {{- else }}
+        !has(variables.pod.volumes) && !has(variables.worker.volumeMounts)
+        {{- end }}
+      message: Only history storage may be mounted.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $name }}
+spec:
+  policyName: {{ $name }}
+  validationActions: ["Deny"]
+{{- end }}

@@ -11,6 +11,10 @@ def _positive(name: str) -> Fraction:
     raise ValueError(f"{name} must be a positive decimal")
 
 
+class BudgetUnavailable(RuntimeError):
+    """The next request would exceed the remaining balance."""
+
+
 class Budget:
     """One invocation, measured in millionths of a dollar."""
 
@@ -25,8 +29,10 @@ class Budget:
         # Allow for chat framing in addition to a token per UTF-8 byte.
         amount = (len(text.encode()) + 128) * self.input_rate + maximum * self.output_rate
         with self.lock:
-            if self.closed or amount > self.remaining:
+            if self.closed:
                 raise RuntimeError("Model budget unavailable")
+            if amount > self.remaining:
+                raise BudgetUnavailable("Model budget unavailable")
             self.remaining -= amount
         return amount
 

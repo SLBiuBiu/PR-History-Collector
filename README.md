@@ -41,7 +41,7 @@ Redaction can miss secrets.
 | --- | --- |
 | Understand data flow and permissions | [Architecture](docs/architecture.md) · [Security](SECURITY.md) |
 | Configure storage, models and search | [Providers and CLI](docs/providers.md) · [Settings](.env.example) |
-| Use review guidance | [Rules](docs/providers.md#mine-and-approve-review-rules) · [MCP](docs/providers.md#read-only-mcp-server) · [Actions](docs/providers.md#optional-pr-review-advisor) |
+| Use review guidance | [Rules](docs/providers.md#mine-and-approve-review-rules) · [Mining reports](docs/mining.md) · [MCP](docs/providers.md#read-only-mcp-server) · [Actions](docs/providers.md#optional-pr-review-advisor) |
 | Operate the portal | [Compose](deploy/docker/README.md) · [Console and API](docs/development/portal-api.md) · [Deployment](docs/deployment.md) |
-| Recover or upgrade | [Troubleshooting](docs/troubleshooting.md) · [Migration](docs/migration.md) |
+| Recover or upgrade | [Troubleshooting](docs/troubleshooting.md) · [Migration](docs/migration.md) · [Feature coverage](docs/feature-coverage.md) |
 | Work on the project | [Contributing](CONTRIBUTING.md) · [Conduct](CODE_OF_CONDUCT.md) · [Changes](CHANGELOG.md) · [Roadmap](ROADMAP.md) |

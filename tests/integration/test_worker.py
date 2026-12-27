@@ -40,7 +40,10 @@ def test_local_pages_redacted_without_token_estimation(tmp_path, monkeypatch):
     assert [s["status"] for s in states] == ["running", "succeeded"]
     assert states[-1]["repos"] == [REPO]
     assert states[-1]["counts"]["collected"] == 2
-    assert set(states[-1]) == {"status", "counts", "repos"}
+    assert states[0]["ended_at"] is None
+    assert states[-1]["started_at"] == NOW
+    assert states[-1]["ended_at"] and states[-1]["kind"] == "collect"
+    assert states[-1]["run_id"] == summary["run_id"]
     assert SECRET not in json.dumps([states, summary])
     for prefix, suffix in [("prs", "json"), ("kb", "md")]:
         data = store.read(f"{prefix}/org=example/repo=widgets/year=2026/2.{suffix}").decode()

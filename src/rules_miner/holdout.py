@@ -9,6 +9,7 @@ from collector.bots import is_bot
 from core.history import History
 from .extractor import converse_json_array, _dump, _normalise
 from .mining import require_model, mine_records
+from .reporting import MeteredModel
 
 log = logging.getLogger("rules_miner.holdout")
 
@@ -121,9 +122,9 @@ def main(argv=None):
     try:
         history = History.from_env()
         repo = history.require(args.repo)
-        model = require_model()
+        model = MeteredModel(require_model())
         train, holdout = split_by_date(list(history.records(repo)), args.cutoff)
-        rules = mine_records(model, train)
+        rules = mine_records(model, train, allow_empty=True)
         results = judge_coverage(model, rules, holdout_asks(holdout))
     except Exception:
         parser.exit(1, "Evaluation failed. Check AI_PROVIDER, budget, cutoff and records.\n")
@@ -136,6 +137,7 @@ def main(argv=None):
                 "holdout_prs": len(holdout),
                 "rules": len(rules),
                 **coverage_report(results),
+                **model.usage(),
             }
         )
     )

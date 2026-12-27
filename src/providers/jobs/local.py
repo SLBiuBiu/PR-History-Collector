@@ -1,5 +1,6 @@
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from collector.collector import CollectionStats, collect_repositories
@@ -20,7 +21,15 @@ class LocalWorker:
         stats = CollectionStats()
 
         def save(status: str) -> None:
-            state = {"status": status, "repos": list(cfg.repos), "counts": asdict(stats)}
+            state = {
+                "status": status,
+                "repos": list(cfg.repos),
+                "counts": asdict(stats),
+                "run_id": run_id,
+                "kind": "backfill" if cfg.full_backfill else "collect",
+                "started_at": now_iso,
+                "ended_at": None if status == "running" else datetime.now(UTC).isoformat(),
+            }
             self.storage.store.write(f"_runs/{run_id}.json", json.dumps(state).encode(), "application/json")
 
         save("running")

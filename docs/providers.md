@@ -259,7 +259,9 @@ Connect with streamable HTTP at `http://127.0.0.1:8000/mcp`. Send
 `Authorization: Bearer <token>` on every request and accept both `application/json`
 and `text/event-stream`. The server returns stateless JSON responses. Set
 `MCP_HOST` and `MCP_PORT` to change the listener. Keep it on loopback or put it
-behind a trusted TLS proxy with restricted network access.
+behind a trusted TLS proxy with restricted network access. Authenticated
+`GET /health` returns `{"status":"ok"}` to check the server process. It does
+not access history or call a provider.
 
 - `list_repos()` lists allowed repositories. Other tools require `repo` as
   `owner/name` or a unique short name, case-insensitive.
@@ -281,10 +283,10 @@ The reusable workflow posts a nonblocking GitHub.com checklist of up to five
 approved rules with links to historical PRs. It ranks rules by shared words
 with the current PR title, keeping the miner's order on ties. By default it
 sends only the repository name to MCP and reads no patches or model output.
-Neither mode checks out or runs PR code. The comment is visible to everyone who can read the PR, so
+The workflow never checks out or runs PR code. The comment is visible to everyone who can read the PR, so
 review the guidance and its evidence for that audience before approval.
 
-1. Allow the exact repository in `REPOS`, approve rules and expose the server
+1. Allow the exact repository in `REPOS`, approve any rules and expose the server
    to the runner at a trusted HTTPS URL ending in `/mcp` without redirects.
    Use a dedicated server scoped to this repository to limit token access.
 2. Configure the caller repository variable `MCP_URL` and Actions secret
@@ -309,6 +311,10 @@ jobs:
       MCP_BEARER_TOKEN: ${{ secrets.MCP_BEARER_TOKEN }}
 ```
 
+For a private endpoint, set `with.runner` in the caller job to the label of
+a trusted isolated Linux runner with Python 3.9+ and access to MCP. The
+default is `ubuntu-latest`. Keep the label fixed in the trusted workflow.
+
 The job skips forks and Dependabot actors. Runs are serialized per PR.
 The advisor checks the open PR head and rechecks approval before writing.
 It updates only the first marked GitHub Actions bot comment and skips
@@ -317,12 +323,35 @@ checklist with a notice. Changes take effect on the next run. If the server
 is unreachable, rules are truncated, approval changes mid-run or the
 comment search cannot establish absence within five pages of 100, the
 advisor leaves existing comments alone. Use the displayed commit and
-rules hash to identify older snapshots.
+rules hash to identify older snapshots. Check the Actions warnings and job
+summary when a lookup fails or the advisor falls back after an AI error.
+The advisor omits raw error messages to protect credentials and PR content.
 
 The `review-advisor` entry point expects the Actions event and environment.
 The workflow embeds the same standard-library Python source from
 `src/review_advisor/advisor.py` so it needs no release or checkout. Keep the
 indented copy in sync when editing it. A unit test compares the two.
+
+### Optional links to similar PRs
+
+Set the caller's Actions repository variable `ENABLE_SIMILAR_PRS=true` and
+configure a vector provider and populated index on the MCP server. This works
+independently of AI review. The runner fetches the first ten changed file
+entries from GitHub and sends the PR title and filenames up to 256 characters
+each to `get_similar_prs` over HTTPS. The MCP server applies best-effort
+redaction before search. Enable this only where the server and search
+provider may receive these data. This option alone sends no patches to MCP.
+
+The comment links up to three distinct other PRs from this repository.
+It omits their titles, excerpts and reviewer text. Without approved rules
+the comment reports that guidance is unavailable and can still show related
+PRs. Only approved rules can produce recommendations. If search fails the
+advisor omits the section and can retry on the next event.
+
+The comment caches successful searches, including empty results, by repository,
+PR number, head, base and title. Delete the comment to refresh after reindexing.
+When both options are enabled a fresh review can incur two searches, one for
+the links and one for the generation context.
 
 ### Optional AI review of changed lines
 
@@ -333,7 +362,7 @@ indented copy in sync when editing it. A unit test compares the two.
    `review_changes(repo, rules_hash, files)` and consume the shared generation
    budget for that server process. Restrict access accordingly.
 2. Set the caller's Actions repository variable `ENABLE_AI_REVIEW` to `true`.
-   The workflow requires both opt-ins before fetching PR files. Remove the
+   The workflow requires both AI opt-ins before sending patches. Remove the
    variable to resume title matching alone.
 
 The runner sends **raw filenames and patches** over authenticated HTTPS to
@@ -357,8 +386,10 @@ establish a violation. Empty results, invalid responses and review failures
 fall back to title matching when guidance remains available and current.
 
 After a successful review the bot stores the head SHA, base SHA and approved
-rules hash in a hidden comment marker. Events with the same snapshot reuse
-the result without fetching patches or calling the model again, even when
+rules hash with validated rule indices, file digests and line numbers in a
+hidden comment marker. Upgrading from a v1 review marker triggers a fresh
+review once. Events with the same snapshot reuse
+the result without calling the generation model again, even when
 there were no findings. Title edits can still reorder an empty review's
 checklist. A model outage therefore leaves current findings intact. Changing
 either commit or the guidance hash triggers a new review on the next event.

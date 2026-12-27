@@ -43,19 +43,27 @@ before leaving a shared device.
    models, positive USD budgets and per-million token rates before running
    paid jobs. Refresh reloads saved values and discards unsaved edits.
 2. **Add repository** accepts an owner/name. Enable mining if desired.
-   Saving selects the default repository. Use **Repositories** to change
+   Saving selects the default repository. You can check GitHub App access
+   first, or request an immediate full backfill. A full backfill scans all
+   merged pull requests and may increase embedding costs. Use **Repositories** to change
    that default, edit mining or remove access. The repository picker on
    **Overview** changes the target for that run only.
 3. On **Overview**, choose the action and resolve any listed missing
-   settings. Start the run, then expand its entry in **Runs** for timing
+   settings. For mining or retrying mining, type the repository name
+   when prompted. Start the run, then expand its entry in **Runs** for timing
    and status. Active runs update automatically. After a connection error,
    refresh and check the run list before submitting again.
 4. After mining, open **Rules**, choose a repository and check each
-   recommendation against the listed pull requests. Approval applies to
+   recommendation against the listed pull requests. Choose **All repositories**
+   for the full catalog or select **Approved only** to filter it. Approval applies to
    the entire displayed hash. If the candidate changed, refresh and review
    the replacement before approving.
 5. Check **Help** for cost coverage, indexing and recovery. Readers can
-   inspect the same state without making changes.
+   inspect repository and job data. Administrators can also use **Audit**
+   to review recent portal changes and job requests.
+6. On **Runs**, expand a stored record for token counts, timing and recorded
+   estimates. The same job may have a portal entry and a stored record.
+   **Costs** uses only stored records, including those from external jobs.
 
 ## HTTP contract
 
@@ -76,17 +84,41 @@ and 503 for storage failures.
 | POST /api/logout | No body. Invalidates the session and returns signed-out state |
 | GET /auth/login | Redirects to the issuer. GET /auth/callback with code and state redirects to / on success |
 | GET /api/repos | Array of `{repo:"owner/name",mine:false,selected:true}` |
-| POST /api/repos | Upserts and returns one repository. The example above shows flag defaults. Selecting one clears previous selection |
+| GET /api/repos?details=true | Adds a unique PR count (`pr_count`) from stored filenames, without reading PR contents |
+| POST /api/repos | Upserts and returns one repository. The example above shows flag defaults. Selecting one clears previous selection. Optional booleans `verify` and `backfill` default to false. A successful backfill request adds the initial `run` to the response |
 | DELETE /api/repos/{owner}/{name} | Returns `{repo}`. Removes portal access. Stored history and in-flight jobs remain |
 | GET /api/settings | `{values,choices,secrets,missing,storage,ingestion}`. Values are strings, choices map selectors to allowed strings, secrets map names to presence booleans, missing maps each action to an array of field names |
 | PUT /api/settings | Partial flat object of string values. Returns updated settings |
 | GET /api/runs | Latest 100 configured-repository runs, newest first |
-| POST /api/runs | `{repo,action}` returns HTTP 202 and the initial run |
+| GET /api/runs/{id} | One portal job, limited to configured repositories |
+| POST /api/runs | `{repo,action}` returns HTTP 202 and the initial run. Optional `confirm_repo` must match the canonical repository name if supplied |
+| GET /api/stored-runs | Up to `limit` stored records, newest first, with undated records last |
+| GET /api/stored-runs/{run_id} | One scoped stored record by string ID |
+| GET /api/audit | Admin only. Up to `limit` recent events with Unix time, actor, login source, action, repository and details |
+| GET /api/rules | Verified rule documents. Optional `repo=owner/name` and `approved_only=true` filters |
+| GET /api/costs?breakdown=true | USD estimates grouped in `by_repo`, `by_month` (UTC), `by_kind` and `by_basis`, plus `total`, `estimated_usd` for managed embeddings and `unpriced_runs` |
 | GET /api/costs | `{estimated_usd}` sums available managed embedding estimates from stored runs wholly within configured repositories. Null when unavailable. Excludes model calls and other charges |
 | GET /api/repos/{owner}/{name}/rules | Empty object or `{repo,generated_at,rules_hash,approved,rules}`. Rules contain id, rule, category, confidence, support and evidence_prs. Render model text as plain text |
 | POST /api/repos/{owner}/{name}/rules/approve | `{rules_hash}` requires the exact reviewed hash and returns `{"approved":true}` |
 
-A run has `{id,repo,action,status,message,started,finished}`. IDs are integers.
+Both list endpoints supporting `limit` accept 1–500 and default to 100.
+Stored records under `_runs/` must name at least one repository and all
+must be configured. Responses include ID, repositories, action kind, status,
+trigger, job name, timestamps, token counts, numeric counters and cost fields.
+Raw errors and arbitrary extra fields are omitted. Each report scans run
+records, so large archives incur additional storage requests. Shared costs
+are divided equally across distinct repositories. Missing estimates and
+running jobs count as unpriced. Totals are null if no estimate is available.
+
+The optional visibility check lists installation repositories and requires
+the GitHub App private key on the portal server. A worker-only secret is
+insufficient. A failed check prevents the save. If dispatch fails after
+saving, refresh and start Backfill from Overview. Audit events remain in
+the private SQLite database after repository removal. They include edited
+setting names, without values, and approval hashes. CLI operations bypass
+the portal audit log.
+
+A portal run has `{id,repo,action,status,message,started,finished}`. IDs are integers.
 Times are Unix seconds with null finish while running. Status is `running`,
 `succeeded` or `failed`. The local service runs one job at a time with a
 one-hour timeout, discards subprocess output and marks interrupted jobs
@@ -128,3 +160,7 @@ because another collector holds the lock exits with code 20. Reaching the
 embedding spend limit exits with code 21. Both produce failed portal runs
 with distinct messages. Wait for the other collector or review the budget
 before retrying. The standalone CLI keeps its original exit behavior by default.
+
+## Whole-account charges
+
+With `PORTAL_ACCOUNT_COSTS=true`, administrators can request `GET /api/account-costs?months=3` (1–12 months) from the Costs page or API. This uses AWS Cost Explorer with account-wide permissions. Results are cached for six hours per process and month range. Queries can incur charges. Set `PORTAL_COST_SERVICES` to a comma-separated service list to include additional billing labels beyond Amazon Bedrock. These monthly figures include other workloads and can lag behind current usage.

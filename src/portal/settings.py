@@ -162,6 +162,8 @@ def environment(action, repo, config):
     else:
         names.update({"OPENAI_BASE_URL", "OLLAMA_BASE_URL", "MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
         prefix = "AI" if action.endswith("mine") else "EMBEDDING"
+        if prefix == "AI":
+            names.add("MINER_METRICS")
         if prefix == "EMBEDDING":
             credentials.append("PGVECTOR_DSN")
         if config["values"][prefix + "_PROVIDER"] == "openai":

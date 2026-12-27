@@ -58,3 +58,29 @@ Only the portal receives Kubernetes API credentials and a Role granting get/crea
 The portal saves the Job name before submission and reconciles on startup, run listing and subsequent submissions. Each API request has a five-second network timeout. Ambiguous submissions are checked by name without replay. Jobs have a one-hour deadline and no retries. Missing Jobs fail after a 30-second grace period. Overdue Jobs retain the portal slot until the API confirms completion, failure or absence. Restore API connectivity and inspect the Job if status stops updating. Completed portal Jobs expire after one day. Refresh status before expiry to record the outcome.
 
 Stop schedules and let active Jobs finish before uninstalling or switching runners. Inspect `kubectl -n history get jobs` for remaining portal-created Jobs. Run `helm uninstall demo -n history`. Operator Secrets, retained PVCs and external storage remain. Back up the state and history before explicitly removing obsolete claims or deprovisioning cloud resources.
+
+## Optional cluster integrations
+
+These settings are disabled by default. Use a private ingress class with HTTPS enforcement, private DNS and a certificate for the chosen hostname. The example references a TLS Secret that your certificate controller or platform team supplies. To expose MCP, add an `endpoints.mcp` entry in the same format and restrict network access to trusted clients.
+
+```yaml
+portal:
+  origin: https://history.example.org
+endpoints:
+  portal:
+    host: history.example.org
+    ingressClass: private
+    tlsSecret: history-tls
+existingSecret: history-worker
+secretKeys: [GITHUB_PRIVATE_KEY_PEM]
+externalSecrets:
+  worker:
+    store: history
+    keys:
+      GITHUB_PRIVATE_KEY_PEM: github-app-key
+jobPolicy: true
+```
+
+The optional External Secrets integration needs the v1 CRD and a namespaced SecretStore. Each remote key must contain one raw value. Use separate `worker`, `portal` and `mcp` entries mapped to distinct Secret names in their corresponding existingSecret settings. The controller owns these generated Secrets. Restart deployments after rotation. Enable `portal.verifyGithub` only if the portal may receive the worker App key to check repository access.
+
+The optional Job admission policy requires Kubernetes 1.30+ and permission to manage cluster-wide validating admission policies and bindings. It matches only this portal identity. It restricts worker images, command prefixes, mounts and Secret references. Enforce restricted Pod Security and network egress controls as well. Render and test in isolation before enabling the portal. Use immutable images and dedicated namespaces. The policy alone cannot prevent misuse of authorized worker credentials.

@@ -22,6 +22,9 @@ env: {}
 existingSecret: ""
 secretKeys: []
 portal:
+  accountCosts: false
+  costServices: Amazon Bedrock
+  verifyGithub: false
   origin: http://127.0.0.1:8080
   auth: local
   oidc: {}
@@ -34,3 +37,6 @@ mcp:
   existingSecret: ""
   repos: ""
 cronJobs: {}
+endpoints: {}
+externalSecrets: {}
+jobPolicy: false

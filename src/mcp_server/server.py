@@ -153,8 +153,14 @@ class BearerAuthMiddleware:
 
 def create_app(history: History, token: str, lookup=None):
     from fastmcp import FastMCP
+    from starlette.responses import JSONResponse
 
     server = FastMCP("pr-history", strict_input_validation=True, mask_error_details=True)
+
+    @server.custom_route("/health", methods=["GET"])
+    async def health(request):
+        return JSONResponse({"status": "ok"})
+
     for tool in make_tool_impls(history, lookup).values():
         server.tool(tool)
     app = server.http_app(path="/mcp", transport="streamable-http", json_response=True, stateless_http=True)

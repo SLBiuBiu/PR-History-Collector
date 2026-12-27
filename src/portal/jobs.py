@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .state import now
+from .state import audit, now
 
 COMMANDS = {
     "collect": ["collector"],
@@ -52,7 +52,7 @@ def local_runner(action, repo, env, *, lock_fd):
     return result.returncode == 0
 
 
-def enqueue(state, background, runner, action, repo, env):
+def enqueue(state, background, runner, action, repo, env, user=None):
     job_name = None
     if hasattr(runner, "reconcile"):
         runner.reconcile(state)
@@ -69,6 +69,8 @@ def enqueue(state, background, runner, action, repo, env):
                     VALUES(?,?,'running','',?) RETURNING *""",
                 (repo, action, now()),
             ).fetchone()
+            if user is not None:
+                audit(db, user, action, repo, f"Run #{row['id']}")
             if job_name:
                 db.execute("INSERT INTO cluster_jobs VALUES (?,?)", (row["id"], job_name))
     except Exception as exc:

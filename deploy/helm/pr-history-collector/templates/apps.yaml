@@ -99,6 +99,16 @@ spec:
             {{- if $portal }}
             - {name: PORTAL_HOST, value: "0.0.0.0"}
             - {name: PORTAL_STATE_DIR, value: "/state/private"}
+            {{- if eq $.Values.portal.accountCosts true }}
+            - {name: PORTAL_ACCOUNT_COSTS, value: "true"}
+            - {name: PORTAL_COST_SERVICES, value: {{ $.Values.portal.costServices | quote }}}
+            {{- end }}
+            {{- if eq $.Values.portal.verifyGithub true }}
+            {{- if not (has "GITHUB_PRIVATE_KEY_PEM" $.Values.secretKeys) }}{{ fail "GitHub verification requires worker App key" }}{{ end }}
+            - name: GITHUB_PRIVATE_KEY_PEM
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.existingSecret | quote }}, key: GITHUB_PRIVATE_KEY_PEM}
+            {{- end }}
             - {name: PORTAL_RUNNER, value: kubernetes}
             - {name: PORTAL_ORIGIN, value: {{ $.Values.portal.origin | quote }}}
             - {name: PORTAL_AUTH, value: {{ $.Values.portal.auth | quote }}}

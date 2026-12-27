@@ -96,12 +96,12 @@ output "helm_values" {
     serviceAccounts = { for name, role in aws_iam_role.workload : name => {
       annotations = { "eks.amazonaws.com/role-arn" = role.arn }
     } }
-    env = var.enable_bedrock ? {
+    env = merge(var.enable_bedrock ? {
       SPEND_LIMIT_USD    = tostring(var.embedding_limit_usd)
       INGESTION_PROVIDER = "bedrock"
       VECTOR_PROVIDER    = "bedrock"
       KB_ID              = aws_bedrockagent_knowledge_base.history[0].id
       KB_DATA_SOURCE_ID  = aws_bedrockagent_data_source.history[0].data_source_id
-    } : {}
+    } : {}, var.operations_email == null ? {} : { MINER_METRICS = "true" })
   })
 }

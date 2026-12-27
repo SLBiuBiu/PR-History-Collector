@@ -41,3 +41,30 @@ resource "aws_s3_bucket_policy" "history" {
     }]
   })
 }
+
+variable "noncurrent_days" {
+  type        = number
+  default     = null
+  description = "Optional retention in days for superseded S3 object versions."
+  validation {
+    condition     = var.noncurrent_days == null ? true : var.noncurrent_days >= 1 && floor(var.noncurrent_days) == var.noncurrent_days
+    error_message = "Use a positive integer number of days."
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "history" {
+  count      = var.noncurrent_days == null ? 0 : 1
+  bucket     = aws_s3_bucket.history.id
+  depends_on = [aws_s3_bucket_versioning.history]
+  rule {
+    id     = "history-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_days
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+}

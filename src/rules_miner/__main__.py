@@ -1,9 +1,13 @@
 import argparse
 import json
+from contextlib import contextmanager
+from dataclasses import asdict
 
 from core.history import History
+from providers.ai.budget import BudgetUnavailable
+from .reporting import MiningRun, report_spend_halt
 from .mining import mine_records, require_model
-from .rules_store import approve_rules, locked, prefix, write_candidate
+from .rules_store import RepositoryBusy, approve_rules, locked, prefix, write_candidate
 
 
 def state(history, repo, status):
@@ -11,21 +15,37 @@ def state(history, repo, status):
     history.store.write(key, json.dumps({"repo": repo, "status": status}).encode(), "application/json")
 
 
+@contextmanager
+def mining_lease(history, repo, model):
+    try:
+        with locked(history, repo):
+            yield
+    except RepositoryBusy:
+        MiningRun(history, repo, model).record("skipped_locked")
+        raise
+
+
 def mine(history, repo, model):
-    with locked(history, repo):
+    with mining_lease(history, repo, model):
         key = prefix(repo) + "state.json"
         if json.loads(history.store.read(key) or b"{}").get("status") not in ("pending", "failed", "running"):
             return
 
-        state(history, repo, "running")
+        run = MiningRun(history, repo, model)
+        run.record("running")
         try:
-            rules = mine_records(model, history.records(repo))
+            state(history, repo, "running")
+            rules = mine_records(run.model, history.records(repo), counts=run.counts)
             digest = write_candidate(history, repo, rules)
-        except Exception:
+            run.counts.written = True
+            state(history, repo, "completed")
+        except Exception as exc:
+            halted = isinstance(exc, BudgetUnavailable)
+            run.record("spend_halted" if halted else "failed")
             state(history, repo, "failed")
             raise
-        state(history, repo, "completed")
-        print(json.dumps({"repo": repo, "rules_hash": digest, "rules": len(rules)}))
+        run.record("succeeded")
+        print(json.dumps({"repo": repo, "rules_hash": digest, **asdict(run.counts), **run.model.usage()}))
 
 
 def main(argv=None):
@@ -50,7 +70,7 @@ def main(argv=None):
             schedule_failed = False
             for repo in repos:
                 try:
-                    with locked(history, repo):
+                    with mining_lease(history, repo, model):
                         state(history, repo, "pending")
                 except Exception:
                     schedule_failed = True
@@ -58,6 +78,9 @@ def main(argv=None):
                 raise RuntimeError("Could not schedule all repositories")
         for repo in repos:
             mine(history, repo, model)
+    except BudgetUnavailable:
+        report_spend_halt()
+        parser.exit(1, "Mining halted before exceeding AI_BUDGET_USD. Check the budget before retrying.\n")
     except Exception:
         parser.exit(1, "Rules operation failed. Check AI_PROVIDER, budget, lease, records and candidate hash.\n")
 

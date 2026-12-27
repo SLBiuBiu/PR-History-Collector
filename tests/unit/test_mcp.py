@@ -101,6 +101,8 @@ def test_mcp_http(history, monkeypatch, enabled):
         assert client.post("/mcp", headers={"Authorization": "Bearer wrong"}).status_code == 401
         client.headers.update({"Authorization": "Bearer testing", "Accept": "application/json, text/event-stream"})
 
+        assert client.get("/health").json() == {"status": "ok"}
+
         def rpc(method, **params):
             message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
             response = client.post("/mcp", json=message)

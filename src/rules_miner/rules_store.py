@@ -35,11 +35,15 @@ def prefix(repo):
     return f"rules/org={org}/repo={name}/"
 
 
+class RepositoryBusy(RuntimeError):
+    pass
+
+
 @contextmanager
 def locked(history, repo):
     with history.store.lease(*history.require(repo).split("/"), uuid4().hex) as acquired:
         if not acquired:
-            raise RuntimeError("Repository busy")
+            raise RepositoryBusy("Repository busy")
         yield
 
 

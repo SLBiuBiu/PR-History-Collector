@@ -73,6 +73,7 @@ def require(request: Request):
 def admin(user=Depends(require)):
     if user["role"] != "admin":
         raise HTTPException(403, "Administrator required")
+    return user
 
 
 class Auth:

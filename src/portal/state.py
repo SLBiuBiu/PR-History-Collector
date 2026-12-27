@@ -9,6 +9,13 @@ def now():
     return int(time())
 
 
+def audit(db, user, action, repo=None, details=""):
+    db.execute(
+        "INSERT INTO audit(at,actor,source,action,repo,details) VALUES(?,?,?,?,?,?)",
+        (now(), user["username"], user["source"], action, repo, details),
+    )
+
+
 class State:
     def __init__(self):
         root = Path(os.getenv("PORTAL_STATE_DIR", ".portal"))
@@ -19,6 +26,8 @@ class State:
         self.bootstrap = root / "bootstrap.secret"
         with self.connect() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER, actor TEXT, source TEXT,
+                    action TEXT, repo TEXT, details TEXT);
                 CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, salt BLOB, digest BLOB, role TEXT);
                 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, username TEXT, role TEXT,
                     csrf TEXT, expires INTEGER, source TEXT);

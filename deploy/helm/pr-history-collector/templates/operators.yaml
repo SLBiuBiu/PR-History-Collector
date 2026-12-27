@@ -1,0 +1,45 @@
+{{- range $role, $route := .Values.endpoints }}
+{{- if not (or (eq $role "portal") (and (eq $role "mcp") $.Values.mcp.enabled)) }}{{ fail "Choose an enabled service" }}{{ end }}
+{{- $host := required "Set an endpoint host" $route.host }}
+{{- if and (eq $role "portal") (ne $.Values.portal.origin (printf "https://%s" $host)) }}{{ fail "Match portal.origin to the HTTPS endpoint" }}{{ end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+  annotations: {{ default dict $route.annotations | toJson }}
+spec:
+  ingressClassName: {{ required "Select a private ingress class" $route.ingressClass | quote }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ required "Provide the TLS secret name" $route.tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}-{{ $role }}
+                port:
+                  number: {{ ternary 8080 8000 (eq $role "portal") }}
+{{- end }}
+{{- $targets := dict "worker" .Values.existingSecret "portal" .Values.portal.existingSecret "mcp" .Values.mcp.existingSecret }}
+{{- range $role, $source := .Values.externalSecrets }}
+{{- $name := required "Configure corresponding existingSecret" (get $targets $role) }}
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $name | quote }}
+spec:
+  refreshInterval: 1h
+  secretStoreRef: {kind: SecretStore, name: {{ required "Set namespaced SecretStore" $source.store | quote }}}
+  target: {name: {{ $name | quote }}, creationPolicy: Owner}
+  data:
+    {{- range $key, $remote := required "Map secret keys to remote names" $source.keys }}
+    - secretKey: {{ $key | quote }}
+      remoteRef: {key: {{ $remote | quote }}}
+    {{- end }}
+{{- end }}
