@@ -282,11 +282,14 @@ def _shape(prefix: str, unit: str, count: int, suffix: str) -> str:
 
 
 def _timed(blob: str) -> float:
-    start = time.perf_counter()
+    # Compare CPU work across input sizes so scheduling delays cannot inflate the ratio.
+    wall_start = time.perf_counter()
+    cpu_start = time.thread_time()
     redact(blob)
-    elapsed = time.perf_counter() - start
+    cpu_elapsed = time.thread_time() - cpu_start
+    elapsed = time.perf_counter() - wall_start
     assert elapsed < ABSOLUTE_CEILING_S, f"redact took {elapsed:.1f}s on {len(blob)} chars"
-    return elapsed
+    return cpu_elapsed
 
 
 def _assert_scales_linearly(prefix: str, unit: str, count: int, suffix: str) -> None:
@@ -297,7 +300,7 @@ def _assert_scales_linearly(prefix: str, unit: str, count: int, suffix: str) -> 
         best_small = min(best_small, _timed(small))
         best_big = min(best_big, _timed(big))
     assert best_big <= SCALING_MAX_RATIO * max(best_small, SCALING_FLOOR_S), (
-        f"4x input took {best_big:.3f}s, 1x input took {best_small:.3f}s (length {len(big)})"
+        f"CPU time for 4x input was {best_big:.3f}s, 1x input was {best_small:.3f}s (length {len(big)})"
     )
 
 
@@ -354,12 +357,7 @@ def test_redact_timing_on_hostile_inputs(prefix, unit, count, suffix):
 
 
 def _best_of_two(blob: str) -> float:
-    best = float("inf")
-    for _ in range(2):
-        start = time.perf_counter()
-        redact(blob)
-        best = min(best, time.perf_counter() - start)
-    return best
+    return min(_timed(blob), _timed(blob))
 
 
 def test_redact_mismatched_quote_scales_linearly():
