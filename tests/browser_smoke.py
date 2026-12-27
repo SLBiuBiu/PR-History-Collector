@@ -1,0 +1,61 @@
+"""Standalone browser smoke test. Requires Chrome and Playwright."""
+
+import os
+import secrets
+import socket
+import tempfile
+import threading
+
+from pathlib import Path
+import uvicorn
+from portal.api import create_app
+from playwright.sync_api import sync_playwright
+
+with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
+    for key in list(os.environ):
+        if key.startswith(("PORTAL_", "GITHUB_", "AI_", "OIDC_", "STORAGE_", "S3_", "KB_", "AWS_", "INGESTION_")):
+            del os.environ[key]
+    os.environ.update(PORTAL_STATE_DIR=tmp, DATA_DIR=tmp + "/data")
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    app = create_app(lambda *args: True)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]})
+    thread.start()
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="chrome", args=["--disable-gpu", "--renderer-process-limit=1"])
+            try:
+                page = browser.new_page(viewport={"width": 1360, "height": 900})
+                errors = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                page.set_default_timeout(10000)
+                page.goto("http://127.0.0.1:" + str(sock.getsockname()[1]))
+                for k, v in dict(
+                    username="sample",
+                    password=secrets.token_urlsafe(),
+                    secret=Path(tmp, "bootstrap.secret").read_text().strip(),
+                ).items():
+                    page.fill("[name=" + k + "]", v)
+                page.click("#auth button")
+                page.click("#add")
+                page.fill("[name=repo]", "example/widgets")
+                page.press("[name=repo]", "Enter")
+                page.wait_for_selector("dialog", state="hidden")
+                for key in ["repositories", "runs", "rules", "costs", "audit", "providers", "help", "overview"]:
+                    page.click('nav a[href="#' + key + '"]')
+                    page.wait_for_selector("#" + key, state="visible")
+                    if key == "audit":
+                        page.locator("#events").get_by_text("save repository", exact=False).first.wait_for()
+                    if key == "costs":
+                        page.locator("#expenses strong").first.wait_for()
+                    if key == "repositories":
+                        page.get_by_text("0 PRs", exact=True).first.wait_for()
+                    print(key, "ok")
+                assert not errors, errors
+            finally:
+                browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(6)
+        assert not thread.is_alive()

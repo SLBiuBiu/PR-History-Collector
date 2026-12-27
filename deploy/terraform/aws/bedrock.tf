@@ -130,5 +130,5 @@ resource "aws_bedrock_inference_profile" "miner" {
 }
 
 output "miner_profile_arn" {
-  value = one(aws_bedrock_inference_profile.miner[*].inference_profile_arn)
+  value = one(aws_bedrock_inference_profile.miner[*].arn)
 }
