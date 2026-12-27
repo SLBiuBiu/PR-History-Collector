@@ -226,3 +226,35 @@ def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):
     alarm.assert_called_once_with(3600)
     execute.assert_called_once_with("rules_miner", run_name="__main__", alter_sys=True)
     assert sys.argv == ["rules_miner", "mine", "--repo", REPO]
+
+
+def test_operator_settings_checked_before_dispatch(state, monkeypatch, mocker):
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM", secrets.token_urlsafe())
+    monkeypatch.setenv("GITHUB_APP_ID", "17")
+    monkeypatch.setenv("GITHUB_INSTALLATION_ID", "18")
+    worker = mocker.Mock()
+    with TestClient(create_app(worker)) as client:
+        bootstrap(client, state)
+        monkeypatch.setenv("DATA_DIR", "   ")
+        monkeypatch.setenv("SPEND_LIMIT_USD", "bad-value")
+        missing = client.get("/api/settings").json()["missing"]
+        assert missing["collect"] == ["DATA_DIR"]
+        assert all("DATA_DIR" in fields for fields in missing.values())
+        monkeypatch.delenv("DATA_DIR")
+        monkeypatch.setenv("STORAGE_PROVIDER", "s3")
+        monkeypatch.setenv("S3_BUCKET", "example")
+        monkeypatch.setenv("INGESTION_PROVIDER", "bedrock")
+        monkeypatch.setenv("KB_ID", " REPLACE_ME")
+        monkeypatch.setenv("KB_DATA_SOURCE_ID", "  ")
+        missing = client.get("/api/settings").json()["missing"]
+        for action in ("collect", "backfill"):
+            assert set(missing[action]) == {"KB_ID", "KB_DATA_SOURCE_ID", "SPEND_LIMIT_USD"}
+            response = client.post("/api/runs", json=dict(repo=REPO, action=action))
+            assert response.status_code == 422 and "bad-value" not in response.text
+            assert all(name in response.text for name in missing[action])
+        worker.assert_not_called()
+        assert client.get("/api/runs").json() == []
+        monkeypatch.setenv("KB_ID", "example")
+        monkeypatch.setenv("KB_DATA_SOURCE_ID", "source")
+        monkeypatch.setenv("SPEND_LIMIT_USD", "0.5")
+        assert client.get("/api/settings").json()["missing"]["collect"] == []

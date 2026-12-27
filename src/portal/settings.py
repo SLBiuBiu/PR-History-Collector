@@ -3,7 +3,7 @@ import re
 
 from fastapi import HTTPException
 
-from collector.config import storage_options
+from collector.config import ConfigError, parse_bedrock_id, parse_spend_limit_usd, storage_options
 from providers.ai import _endpoint
 from providers.storage import StorageConfig
 from .auth import secret
@@ -82,7 +82,15 @@ def settings(db):
             if ingestion == "bedrock":
                 if os.getenv("STORAGE_PROVIDER") != "s3" or os.getenv("S3_ENDPOINT_URL"):
                     invalid.append("STORAGE_PROVIDER")
-                invalid.extend(k for k in ("KB_ID", "KB_DATA_SOURCE_ID") if not os.getenv(k))
+                for field in ("KB_ID", "KB_DATA_SOURCE_ID"):
+                    try:
+                        parse_bedrock_id(field, os.getenv(field, ""))
+                    except ConfigError:
+                        invalid.append(field)
+                try:
+                    parse_spend_limit_usd("SPEND_LIMIT_USD", os.getenv("SPEND_LIMIT_USD", "250"))
+                except ConfigError:
+                    invalid.append("SPEND_LIMIT_USD")
             elif ingestion != "none":
                 invalid.append("INGESTION_PROVIDER")
         else:

@@ -107,7 +107,16 @@ def providers_from_env() -> tuple[str, str]:
     return storage, ingestion
 
 
+def parse_bedrock_id(name: str, raw: str) -> str:
+    value = raw.strip()
+    if not value or value.startswith("REPLACE"):
+        raise ConfigError(f"{name} is empty or a placeholder ({value!r}); set it to the real Bedrock id")
+    return value
+
+
 def storage_options(storage: str) -> dict:
+    if storage == "filesystem" and "DATA_DIR" in os.environ:
+        _required("DATA_DIR")
     return dict(
         storage_provider=storage,
         data_dir=os.environ.get("DATA_DIR", "./data"),
@@ -141,11 +150,8 @@ class Config:
     def __post_init__(self) -> None:
         if self.ingestion_provider == "none":
             return
-        self.kb_id = self.kb_id.strip()
-        self.kb_data_source_id = self.kb_data_source_id.strip()
-        for env_name, value in (("KB_ID", self.kb_id), ("KB_DATA_SOURCE_ID", self.kb_data_source_id)):
-            if not value or value.startswith("REPLACE"):
-                raise ConfigError(f"{env_name} is empty or a placeholder ({value!r}); set it to the real Bedrock id")
+        self.kb_id = parse_bedrock_id("KB_ID", self.kb_id)
+        self.kb_data_source_id = parse_bedrock_id("KB_DATA_SOURCE_ID", self.kb_data_source_id)
 
     @classmethod
     def from_env(cls) -> "Config":
