@@ -2,7 +2,7 @@
 
 Start by reading the [architecture](docs/architecture.md) and [code of conduct](CODE_OF_CONDUCT.md). Open an issue for discussion or submit a pull request from your fork. Follow the [security reporting guide](SECURITY.md) for sensitive issues.
 
-A good first change is a clearer setup example or a regression test for a failed collection. Describe the behavior you expect, reproduce it with synthetic inputs, then make the smallest change that passes the test. Include a migration note for changes to settings, stored data or permissions.
+Browse the [good first issues](https://github.com/the-peretz/PR-History-Collector/labels/good%20first%20issue) to find a small task. A good first change is a clearer setup example or a regression test for a failed collection. Describe the behavior you expect, reproduce it with synthetic inputs, then make the smallest change that passes the test. Include a migration note for changes to settings, stored data or permissions.
 
 ## Check the collector
 
@@ -26,8 +26,8 @@ check leaves the collector idle.
 
 ```sh
 uv build --wheel
-python3 -m zipfile -l dist/pr_collector-0.1.0-py3-none-any.whl
-uv run --isolated --no-project --with dist/pr_collector-0.1.0-py3-none-any.whl python -I -c 'from collector.__main__ import main; assert callable(main)'
+python3 -m zipfile -l dist/pr_collector-0.1.1-py3-none-any.whl
+uv run --isolated --no-project --with dist/pr_collector-0.1.1-py3-none-any.whl python -I -c 'from collector.__main__ import main; assert callable(main)'
 ```
 
 ## Before review

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.1) — 2026-12-27
+
+- Try rule mining on two synthetic datasets without GitHub, AWS or model credentials.
+- Explore the public walkthrough and follow the new contributor links.
+- Verify release downloads and multi-platform container images with GitHub attestations.
+- Publish verified Python distributions using a separate PyPI Trusted Publisher workflow.
+
 ## [0.1.0](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.0) — 2026-12-27
 
 - Collect merged GitHub PRs into local or S3 history with resumable checkpoints and optional managed ingestion.

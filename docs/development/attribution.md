@@ -24,3 +24,7 @@ The review covers the first public release, including changes through `5c6a45d` 
 | Python wheel | Python modules, portal resources and distribution metadata including the Apache-2.0 expression and the full license under `.dist-info/licenses/`. |
 
 All 81 runtime package names and versions match the [license inventory](runtime-licenses.md). The Python packages declare dependencies for separate installation. The release ships no dependency wheels, vendored libraries, container images, fonts, video production tools or Terraform provider binaries. The infrastructure templates and workflows reference external components that users fetch separately. Review their licenses and notices before redistributing an assembled installation or image.
+
+## Version 0.1.1 distribution review
+
+The runtime lockfile retains the same package versions. The new offline datasets are synthetic. The site uses the project's own graphics, portal demo and system fonts. Python distributions retain the license and application resources. The container adds the official Python slim base and its OS packages, the installed runtime dependencies and the application. The image copies the installed environment with package notices, includes the application license at `/app/LICENSE` and retains the base image's copyright files under `/usr/share/doc`. Those components retain their own terms. See the [runtime inventory](runtime-licenses.md), the [Python image sources](https://github.com/docker-library/python) and the [distribution guide](../distribution.md).

@@ -1,5 +1,29 @@
 # Signed releases
 
+## Install version 0.1.1
+
+For a prebuilt Python package, use Python 3.12 or later on Linux or macOS. [Download the release](https://github.com/the-peretz/PR-History-Collector/releases/tag/v0.1.1) and [verify the files](#verify-a-release). In the download directory, create an isolated environment and install the wheel with the portal extra.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install './pr_collector-0.1.1-py3-none-any.whl[portal]'
+portal-api
+```
+
+The console listens on [loopback](http://127.0.0.1:8080/). Use a private working directory and read the one-time secret from `.portal/bootstrap.secret` in a second terminal. For the collector alone, omit `[portal]`. Additional extras are `mcp` and `pgvector`. The PyPI equivalent, once the [matching release](https://pypi.org/project/pr-collector/0.1.1/) and hashes have been confirmed, is `python -m pip install 'pr-collector[portal]==0.1.1'`.
+
+For a prebuilt container, use Docker on Linux or Docker Desktop. Private packages require a GitHub login with package read access. Run this in a terminal and leave it open while exploring.
+
+```sh
+docker run --rm --name pr-history-portal -p 127.0.0.1:8080:8080 \
+  -e PORTAL_HOST=0.0.0.0 -e PORTAL_STATE_DIR=/state/private -e DATA_DIR=/history/private \
+  -v prhc-state:/state -v prhc-history:/history \
+  ghcr.io/the-peretz/pr-history-collector:0.1.1
+```
+
+In a second private terminal, run `docker exec pr-history-portal cat /state/private/bootstrap.secret` to get the one-time secret. Create the administrator at [the console](http://127.0.0.1:8080/). Stop the container with Ctrl+C. The two named volumes retain the account and collected history. [Docker Compose](../deploy/docker/README.md) also supports building from the checkout.
+
 ## Publish from main
 
 Set a new three-part numeric version in `pyproject.toml`, update `uv.lock` and the changelog, and merge to main. Wait for **Collector checks** on the push commit. From a checkout with an authenticated GitHub CLI, run

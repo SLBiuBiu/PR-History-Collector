@@ -3,7 +3,7 @@ from importlib.metadata import distribution
 
 def test_collector_entry_point():
     dist = distribution("pr-collector")
-    assert dist.version == "0.1.0"
+    assert dist.version == "0.1.1"
     entries = {e.name: e.value for e in dist.entry_points if e.group == "console_scripts"}
     assert entries == {
         "portal-api": "portal.api:main",
@@ -23,3 +23,6 @@ def test_project_metadata():
     assert metadata["Description-Content-Type"] == "text/markdown"
     assert metadata["License-Expression"] == "Apache-2.0"
     assert "LICENSE" in metadata.get_all("License-File")
+    urls = dict(item.split(", ", 1) for item in metadata.get_all("Project-URL", []))
+    assert urls["Homepage"] == "https://the-peretz.github.io/PR-History-Collector/"
+    assert urls["Repository"] == "https://github.com/the-peretz/PR-History-Collector"
