@@ -75,7 +75,7 @@ def test_local(state):
         assert client.get("/api/repos").status_code == 401
     with TestClient(create_app()) as client:
         assert client.post("/api/login", json=creds).is_success
-        assert client.get("/api/repos").json() == [dict(repo=REPO, mine=False, selected=True)]
+        assert client.get("/api/repos").json() == [dict(repo=REPO, mine=False, selected=True, state="active")]
         with sqlite3.connect(state / "portal.db") as db:
             db.execute("UPDATE sessions SET expires=0")
         assert client.get("/api/repos").status_code == 401
@@ -431,3 +431,72 @@ def test_gateway_settings_and_worker_secret(state, monkeypatch):
         assert "gateway-test" not in response.text and "gateway.example.org" not in response.text
         assert client.post("/api/runs", json=dict(repo=REPO, action="mine", confirm_repo=REPO)).status_code == 202
         assert calls[0]["GATEWAY_API_KEY"] == "gateway-test" and "OPENAI_API_KEY" not in calls[0]
+
+
+def test_registry_lifecycle(state, monkeypatch):
+    monkeypatch.setenv("SHARED_REGISTRY", "true")
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM", "example")
+    snapshot = state / "data/_config/active.json"
+    outcomes = iter([False, True])
+    with TestClient(create_app(lambda *args: next(outcomes))) as c:
+        bootstrap(c, state)
+        c.put("/api/settings", json=dict(GITHUB_APP_ID="2", GITHUB_INSTALLATION_ID="3"))
+        repo = "example/a"
+        body = dict(repo=repo, mine=True)
+        assert c.post("/api/repos", json=dict(**body, backfill=True)).is_success
+        assert c.post("/api/repos", json=body).is_success
+        row = c.get("/api/repos?details=true").json()[0]
+        assert row["state"] == "pending_backfill" and row["collection"]["status"] == "failed"
+        assert row["rules"] == "none" and row["mining"] is None
+        assert repo not in snapshot.read_text()
+        assert c.post("/api/runs", json=dict(repo=repo, action="backfill")).is_success
+        assert c.get("/api/repos?details=true").json()[0]["state"] == "active"
+        assert json.loads(snapshot.read_text())["repos"][0] == body
+        assert c.post("/api/repos", json=dict(repo=repo)).is_success
+        assert json.loads(snapshot.read_text())["repos"][0]["mine"] is False
+        assert c.delete("/api/repos/" + repo).is_success
+        assert repo not in snapshot.read_text()
+
+
+def test_registry_recovery(state, monkeypatch):
+    monkeypatch.setenv("SHARED_REGISTRY", "true")
+    with TestClient(create_app()) as c:
+        with monkeypatch.context() as m:
+            m.setattr("providers.storage.filesystem.FileStore.write", lambda *args: 1 / 0)
+            bootstrap(c, state)
+            assert c.get("/api/settings").json()["registry"] == "stale"
+            assert c.post("/api/registry/publish").status_code == 503
+        assert c.post("/api/registry/publish").is_success
+        assert c.get("/api/settings").json()["registry"] == "published"
+
+
+def test_registry_migration(state):
+    from portal.state import State
+
+    with sqlite3.connect(state / "portal.db") as db:
+        db.execute("CREATE TABLE repos(repo TEXT PRIMARY KEY, mine INTEGER, selected INTEGER)")
+        db.execute("INSERT INTO repos VALUES (?,1,1)", (REPO,))
+    db.close()
+    with State().connect() as db:
+        assert tuple(db.execute("SELECT repo,mine,selected,state FROM repos").fetchone()) == (REPO, 1, 1, "active")
+
+
+@pytest.mark.parametrize("action", [["rules_miner", "mine"], ["rules_miner", "retry"], ["collector"]])
+def test_scheduled_scope(state, monkeypatch, action):
+    from portal.worker import scheduled_scope
+
+    monkeypatch.setenv("SHARED_REGISTRY", "true")
+    monkeypatch.setenv("REPOS", "")
+    monkeypatch.delenv("REPOS")
+    with pytest.raises(ValueError):
+        scheduled_scope(action)
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        assert c.post("/api/repos", json=dict(repo="sample/lib", mine=True)).is_success
+        assert scheduled_scope(action)
+        assert os.environ["REPOS"] == ("example/widgets,sample/lib" if action == ["collector"] else "sample/lib")
+        monkeypatch.setenv("REPOS", "sample/lib")
+        assert scheduled_scope(action)
+        assert os.environ["REPOS"] == "sample/lib"
+        assert c.delete("/api/repos/sample/lib").is_success
+        assert not scheduled_scope(action)

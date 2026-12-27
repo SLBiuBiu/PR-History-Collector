@@ -19,7 +19,7 @@ from .jobs import COMMANDS, enqueue, local_runner
 from .kubernetes import KubernetesRunner
 from .settings import environment, save, settings, storage
 from .state import State, audit
-from .reports import breakdown, candidate, pr_count, stored_run, stored_runs
+from .reports import breakdown, candidate, repository_details, stored_run, stored_runs
 from .visibility import check_visibility
 
 
@@ -119,15 +119,18 @@ def create_app(runner=None):
 
     @app.get("/api/repos", dependencies=[Depends(require)])
     def repositories(details: bool = False):
+        if details and hasattr(runner, "reconcile"):
+            runner.reconcile(state)
         with state.connect() as db:
             rows = [
-                dict(repo=row["repo"], mine=bool(row["mine"]), selected=bool(row["selected"]))
+                dict(repo=row["repo"], mine=bool(row["mine"]), selected=bool(row["selected"]), state=row["state"])
                 for row in db.execute("SELECT * FROM repos ORDER BY repo")
             ]
+            if details:
+                jobs = db.execute("SELECT * FROM runs JOIN repos USING(repo) ORDER BY id").fetchall()
         if details and rows:
             with history_for([row["repo"] for row in rows]) as history:
-                for row in rows:
-                    row["pr_count"] = pr_count(history, row["repo"])
+                repository_details(history, rows, jobs)
         return rows
 
     @app.post("/api/repos")
@@ -143,7 +146,11 @@ def create_app(runner=None):
         with state.connect() as db:
             if body.selected:
                 db.execute("UPDATE repos SET selected=0")
-            db.execute("INSERT OR REPLACE INTO repos VALUES(?,?,?)", (body.repo, body.mine, body.selected))
+            db.execute(
+                """INSERT INTO repos(repo,mine,selected,state) VALUES(?,?,?,?)
+                ON CONFLICT(repo) DO UPDATE SET mine=excluded.mine,selected=excluded.selected""",
+                (body.repo, body.mine, body.selected, "pending_backfill" if body.backfill else "active"),
+            )
             audit(
                 db,
                 user,
@@ -151,6 +158,7 @@ def create_app(runner=None):
                 body.repo,
                 f"mine={body.mine}, selected={body.selected}, verified={body.verify}",
             )
+        state.publish()
         result = body.model_dump(exclude={"verify", "backfill"})
         if body.backfill:
             try:
@@ -167,19 +175,31 @@ def create_app(runner=None):
             repo = configured(db, f"{owner}/{name}")["repo"]
             db.execute("DELETE FROM repos WHERE repo=?", (repo,))
             audit(db, user, "remove repository", repo)
+        state.publish()
         return {"repo": repo}
+
+    @app.post("/api/registry/publish")
+    def publish(user=Depends(admin)):
+        if state.registry == "disabled":
+            raise HTTPException(409, "Shared registry disabled")
+        with state.connect() as db:
+            audit(db, user, "publish registry")
+        state.publish()
+        if state.registry != "published":
+            raise HTTPException(503, "Publication failed. Check storage permissions.")
+        return {"registry": state.registry}
 
     @app.get("/api/settings", dependencies=[Depends(require)])
     def options():
         with state.connect() as db:
-            return settings(db)
+            return dict(settings(db), registry=state.registry)
 
     @app.put("/api/settings")
     def update(body: dict[str, str], user=Depends(admin)):
         with state.connect() as db:
             save(db, body)
             audit(db, user, "update settings", details=", ".join(sorted(body)))
-            return settings(db)
+            return dict(settings(db), registry=state.registry)
 
     @app.get("/api/runs", dependencies=[Depends(require)])
     def runs():
@@ -226,6 +246,8 @@ def create_app(runner=None):
             repo = configured(db, body.repo)
             if body.confirm_repo is not None and body.confirm_repo != repo["repo"]:
                 raise HTTPException(422, "Repository confirmation must match")
+            if repo["state"] != "active" and body.action != "backfill":
+                raise HTTPException(409, "Complete the pending backfill first")
             if body.action.endswith("mine") and not repo["mine"]:
                 raise HTTPException(409, "Enable mining for this repository")
             config = settings(db)

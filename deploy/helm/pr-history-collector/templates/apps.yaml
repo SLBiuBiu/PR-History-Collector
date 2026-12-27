@@ -96,6 +96,9 @@ spec:
             {{- end }}
           env:
             {{- include "history.storage" $ | nindent 12 }}
+            {{- if $.Values.sharedRegistry }}
+            - {name: SHARED_REGISTRY, value: "true"}
+            {{- end }}
             {{- if $portal }}
             - {name: PORTAL_HOST, value: "0.0.0.0"}
             - {name: PORTAL_STATE_DIR, value: "/state/private"}
@@ -129,7 +132,9 @@ spec:
             {{- end }}
             {{- else }}
             - {name: MCP_HOST, value: "0.0.0.0"}
+            {{- if or (not $.Values.sharedRegistry) $.Values.mcp.repos }}
             - {name: REPOS, value: {{ required "Set mcp.repos" $.Values.mcp.repos | quote }}}
+            {{- end }}
             {{- include "history.mcp" $ | nindent 12 }}
             - name: MCP_BEARER_TOKEN
               valueFrom:

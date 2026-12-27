@@ -144,10 +144,10 @@ class KubernetesRunner:
             # An interrupted POST may have reached the API. Resolve via GET only.
             return
         except (ValueError, KeyError, OSError):
-            self.finish(state, run_id, FAILED)
+            state.finish(run_id, FAILED)
             return
         if 400 <= response.status_code < 500:
-            self.finish(state, run_id, FAILED)
+            state.finish(run_id, FAILED)
 
     def reconcile(self, state):
         with state.connect() as db:
@@ -159,25 +159,17 @@ class KubernetesRunner:
         try:
             response = self.request("GET", self.path + "/" + dns_label(row["name"]))
             if response.status_code == 404 and age > 30:
-                return self.finish(state, row["id"], "Kubernetes job missing")
+                return state.finish(row["id"], "Kubernetes job missing")
             if response.is_success:
                 for condition in response.json().get("status", {}).get("conditions", []):
                     if condition.get("status") != "True":
                         continue
                     if condition.get("type") == "Complete":
-                        return self.finish(state, row["id"], "")
+                        return state.finish(row["id"], "")
                     if condition.get("type") == "Failed":
                         message = TIMEOUT if condition.get("reason") == "DeadlineExceeded" else FAILED
-                        return self.finish(state, row["id"], message)
+                        return state.finish(row["id"], message)
         except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
             # Only Kubernetes can confirm termination. An elapsed deadline alone
             # cannot release the slot while a worker might still be running.
             return
-
-    @staticmethod
-    def finish(state, run_id, message):
-        with state.connect() as db:
-            db.execute(
-                "UPDATE runs SET status=?, message=?, finished=? WHERE id=? AND status='running'",
-                ("failed" if message else "succeeded", message, now(), run_id),
-            )

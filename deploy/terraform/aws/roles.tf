@@ -4,6 +4,7 @@ data "aws_iam_openid_connect_provider" "eks" {
 
 locals {
   issuer       = trimprefix(var.oidc_issuer, "https://")
+  registry     = "_config/active.json"
   lock         = "_checkpoints/_collector/*/*.lock"
   rules        = "rules/org=*/repo=*"
   review_files = ["${local.rules}/rules.json", "${local.rules}/rules.md", "${local.rules}/reviews/*.md"]
@@ -12,16 +13,16 @@ locals {
   access = {
     portal = {
       read   = concat(local.review_files, [local.approval, local.lock, "_runs/*"])
-      write  = ["${local.rules}/rules.json", local.approval, local.lock]
+      write  = ["${local.rules}/rules.json", local.approval, local.lock, local.registry]
       delete = [local.lock]
     }
     worker = {
-      read   = ["prs/*", "_index/*", "_checkpoints/*", "${local.rules}/state.json"]
+      read   = [local.registry, "prs/*", "_index/*", "_checkpoints/*", "${local.rules}/state.json"]
       write  = concat(local.review_files, ["${local.rules}/state.json", "prs/*", "kb/*", "_checkpoints/*", "_runs/*", "_index/*"])
       delete = [local.lock, "_checkpoints/_collector.lock"]
     }
     mcp = {
-      read   = concat(local.review_files, [local.approval, "prs/*"])
+      read   = concat(local.review_files, [local.registry, local.approval, "prs/*"])
       write  = []
       delete = []
     }

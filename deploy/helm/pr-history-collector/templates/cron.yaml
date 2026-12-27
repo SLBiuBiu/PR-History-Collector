@@ -3,7 +3,10 @@
 {{- range $name, $job := .Values.cronJobs }}
 {{- $full := printf "%s-%s" $.Release.Name $name }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,50}[a-z0-9])?$" $full) }}{{ fail "Invalid CronJob name or length" }}{{ end }}
+{{- $shared := and $.Values.sharedRegistry (has $job.action (list "collect" "mine" "retry-mine")) }}
+{{- if or (not $shared) (hasKey $job "repo") }}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,38}/[a-z0-9._-]{1,100}$" $job.repo) }}{{ fail "Invalid repo" }}{{ end }}
+{{- end }}
 {{- $args := required "Unsupported CronJob action" (get $commands $job.action) }}
 {{- $env := $.Values.env }}
 {{- $keys := list }}
@@ -69,7 +72,12 @@ spec:
               {{- end }}
               env:
                 {{- include "history.storage" $ | nindent 16 }}
+                {{- if $shared }}
+                - {name: SHARED_REGISTRY, value: "true"}
+                {{- end }}
+                {{- if $job.repo }}
                 - {name: REPOS, value: {{ $job.repo | quote }}}
+                {{- end }}
                 {{- include "history.env" $selected | nindent 16 }}
                 {{- range $key := $keys }}
                 {{- if not (has $key $.Values.secretKeys) }}{{ fail (printf "Missing secretKeys entry for %s" $key) }}{{ end }}

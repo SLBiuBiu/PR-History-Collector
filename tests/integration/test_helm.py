@@ -169,3 +169,16 @@ def test_gateway_credentials():
     )
     cron = str(docs["demo-mineCronJob"])
     assert "GATEWAY_API_KEY" in cron and settings["GATEWAY_BASE_URL"] in cron and "OPENAI_API_KEY" not in cron
+
+
+def test_registry():
+    docs = render(
+        sharedRegistry=True,
+        mcp=dict(enabled=True, existingSecret="reader"),
+        cronJobs=dict(daily=dict(schedule="0 5 * * *", action="mine")),
+        env=dict(AI_PROVIDER="ollama"),
+    )
+    cron = docs["demo-dailyCronJob"]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert "REPOS" not in str(cron)
+    for spec in [cron, docs["demo-portalDeployment"], docs["demo-mcpDeployment"]]:
+        assert "SHARED_REGISTRY" in str(spec)

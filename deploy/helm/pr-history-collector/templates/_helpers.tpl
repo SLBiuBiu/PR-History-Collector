@@ -42,6 +42,7 @@ securityContext:
 {{- end }}
 
 {{- define "history.validate" -}}
+{{- if not (kindIs "bool" .Values.sharedRegistry) }}{{ fail "sharedRegistry must be a boolean" }}{{ end }}
 {{- range $key := list "enabled" "aiReview" "search" }}
 {{- if not (kindIs "bool" (get $.Values.mcp $key)) }}{{ fail "MCP opt-ins must be booleans" }}{{ end }}
 {{- end }}

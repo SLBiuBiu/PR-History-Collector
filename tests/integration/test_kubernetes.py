@@ -174,3 +174,24 @@ def test_gateway_job_uses_only_its_secret(cluster, monkeypatch):
     assert env["GATEWAY_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="credentials", key="GATEWAY_API_KEY")
     assert env["GATEWAY_BASE_URL"]["value"] == "https://gateway.example.org/v1"
     assert "OPENAI_API_KEY" not in env and "OPENAI_BASE_URL" not in env
+
+
+@pytest.mark.parametrize("replace", [True, False])
+def test_backfill_activation(cluster, replace):
+    _, responses = cluster
+    state = State()
+    runner = KubernetesRunner()
+    sql = "insert into repos(repo, mine, selected, state) values ('org/name',0,1,'pending_backfill')"
+    with state.connect() as db:
+        db.execute(sql)
+        env = environment("backfill", "org/name", settings(db))
+    responses.append(httpx.Response(201))
+    enqueue(state, BackgroundTasks(), runner, "backfill", "org/name", env)
+    if replace:
+        with state.connect() as db:
+            db.execute("delete from repos")
+            db.execute(sql)
+    responses.append(httpx.Response(200, json={"status": {"conditions": [{"type": "Complete", "status": "True"}]}}))
+    runner.reconcile(State())
+    with state.connect() as db:
+        assert db.execute("select state from repos").fetchone()[0] == ("pending_backfill" if replace else "active")

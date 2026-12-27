@@ -5,6 +5,8 @@ import os
 from contextlib import contextmanager
 
 from core.history import History
+from core.registry import RegistryHistory, enabled
+from providers.storage import StorageConfig, make_store
 from knowledge_base import MAX_QUERY_CHARS, search_from_env
 from providers.ai import generator_from_env
 from rules_miner.rules_store import approved_rules
@@ -171,7 +173,8 @@ def main():
     try:
         import uvicorn
 
-        app = create_app(History.from_env(), os.getenv("MCP_BEARER_TOKEN", ""))
+        history = RegistryHistory(make_store(StorageConfig.from_env())) if enabled() else History.from_env()
+        app = create_app(history, os.getenv("MCP_BEARER_TOKEN", ""))
     except ImportError:
         raise SystemExit("Install the mcp extra to run mcp-server") from None
     except ValueError as exc:

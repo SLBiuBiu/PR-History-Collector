@@ -113,7 +113,9 @@ async function connect(state) {
   if (!session.username) return showGate(session);
   $("#gate").hidden = true;
   $("#loading").hidden = !$("#shell").hidden;
-  [repos, settings, runs] = await Promise.all(["repos", "settings", "runs"].map(path => request(path)));
+  // Reconcile cluster completions before reading state and publication status.
+  runs = await request("runs");
+  [repos, settings] = await Promise.all([request("repos"), request("settings")]);
   $("#loading").hidden = true;
   $("#shell").hidden = false;
   $("#user").textContent = session.username;
@@ -159,7 +161,12 @@ async function navigate() {
     const rows = await request("repos?details=true");
     for (const item of document.querySelectorAll("#list [data-repo]")) {
       const row = rows.find(entry => entry.repo === item.dataset.repo);
-      if (row) item.textContent = row.pr_count + " PRs";
+      const latest = run => run ? run.status + (run.started_at ? " · " + new Date(run.started_at).toLocaleString() : "") : "No runs";
+      if (row) item.replaceChildren(
+        node("small", row.pr_count + " PRs · Rules " + row.rules),
+        node("small", "Collection · " + latest(row.collection)),
+        node("small", "Mining · " + latest(row.mining))
+      );
     }
   }
 }
@@ -201,6 +208,13 @@ async function saveRepo(repo) {
 }
 
 function renderRepos() {
+  const warning = $("#publication");
+  warning.hidden = settings.registry !== "stale";
+  warning.textContent = "Shared registry may be outdated. Removed repositories may still be accessible. ";
+  if (admin()) warning.append(button("Retry publication", async () => {
+    await request("registry/publish", "POST");
+    await connect();
+  }));
   const selected = repos.find(item => item.selected) || repos[0];
   $("#count").textContent = repos.length;
   $("#mining").textContent = repos.filter(item => item.mine).length + " enabled for mining";
@@ -217,12 +231,13 @@ function renderRepos() {
   for (const repo of repos) {
     const row = node("div", "", "row item");
     const name = node("div", repo.repo, "name");
+    name.append(node("small", repo.state === "active" ? "Active" : "Pending backfill"));
     name.append(node("small", repo.mine ? "Mining enabled" : "Mining off"));
     const count = node("small", "PR count unavailable");
     count.dataset.repo = repo.repo;
     row.append(name, count);
     if (repo.selected) row.append(node("span", "Selected", "badge succeeded"));
-    else if (admin()) row.append(button("Select", () => saveRepo(repo)));
+    else if (admin()) row.append(button("Select", () => saveRepo({repo: repo.repo, mine: repo.mine})));
     if (admin()) row.append(
       button("Edit", () => edit(repo)),
       button("Remove", async () => {
@@ -252,6 +267,7 @@ function readiness() {
   const reason = !admin() ? "Only administrators can start runs." :
     !repo ? "Add a repository to start your first run." :
     runs.some(run => run.status === "running") ? "Wait for the active run to finish." :
+    repo.state === "pending_backfill" && action.value !== "backfill" ? "Choose Backfill to retry this repository." :
     action.value.endsWith("mine") && !repo.mine ? "Enable mining in Repositories." :
     missing.length ? "Check provider settings: " + missing.join(", ") : "";
   $("#actionHint").textContent = actions[action.value][1];
@@ -327,7 +343,13 @@ async function refreshRuns() {
     runs = latest;
     renderRuns();
     if (!runs.some(run => run.status === "running")) {
+      const refreshed = await Promise.all([request("repos"), request("settings")]);
+      if (session !== owner) return;
+      [repos, settings] = refreshed;
+      renderRepos();
+      readiness();
       await showCost();
+      if (location.hash === "#repositories") await navigate();
       if (location.hash === "#runs") await showRecords();
       if (location.hash === "#costs") await showExpenses();
     }

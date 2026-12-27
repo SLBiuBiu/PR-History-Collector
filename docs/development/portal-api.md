@@ -83,8 +83,9 @@ and 503 for storage failures.
 | POST /api/login | `{username,password}` returns the new session |
 | POST /api/logout | No body. Invalidates the session and returns signed-out state |
 | GET /auth/login | Redirects to the issuer. GET /auth/callback with code and state redirects to / on success |
-| GET /api/repos | Array of `{repo:"owner/name",mine:false,selected:true}` |
-| GET /api/repos?details=true | Adds a unique PR count (`pr_count`) from stored filenames, without reading PR contents |
+| GET /api/repos | Array of `{repo:"owner/name",mine:false,selected:true,state:"active"}` |
+| GET /api/repos?details=true | Adds unique `pr_count` from stored filenames, `rules` (none, candidate or approved) and latest `collection` and `mining` ({started_at,status} or null) from portal jobs and scoped run records |
+| POST /api/registry/publish | Admin only. Retry publication from SQLite. Returns 503 on failure or 409 if disabled |
 | POST /api/repos | Upserts and returns one repository. The example above shows flag defaults. Selecting one clears previous selection. Optional booleans `verify` and `backfill` default to false. A successful backfill request adds the initial `run` to the response |
 | DELETE /api/repos/{owner}/{name} | Returns `{repo}`. Removes portal access. Stored history and in-flight jobs remain |
 | GET /api/settings | `{values,choices,secrets,missing,storage,ingestion}`. Values are strings, choices map selectors to allowed strings, secrets map names to presence booleans, missing maps each action to an array of field names |
@@ -164,3 +165,60 @@ before retrying. The standalone CLI keeps its original exit behavior by default.
 ## Whole-account charges
 
 With `PORTAL_ACCOUNT_COSTS=true`, administrators can request `GET /api/account-costs?months=3` (1–12 months) from the Costs page or API. This uses AWS Cost Explorer with account-wide permissions. Results are cached for six hours per process and month range. Queries can incur charges. Set `PORTAL_COST_SERVICES` to a comma-separated service list to include additional billing labels beyond Amazon Bedrock. These monthly figures include other workloads and can lag behind current usage.
+
+## Sharing active repositories
+
+Existing repositories and new entries saved without backfill are active.
+Adding a new repository with `backfill: true` saves it as `pending_backfill`.
+Only that entry's successful backfill can activate it. A failed start, busy
+worker, timeout or failure leaves it pending. Choose **Backfill** on
+**Overview** to retry. Editing flags preserves state. Running a backfill
+for an active repository leaves it active. Kubernetes completion is checked
+on startup, on job requests and when reading repository details.
+
+Set `SHARED_REGISTRY=true` on the portal, MCP server and scheduled workers
+using the same history storage. The default is false. Run one portal process
+as the only writer for each store. SQLite remains authoritative. Startup,
+repository changes and activation replace `_config/active.json` with an
+active-only snapshot such as
+`{"version":1,"repos":[{"repo":"example/lib","mine":true}]}`.
+Grant only the portal write access to this key. MCP and workers need read
+access. Restrict filesystem writers to trusted workloads.
+
+Schedule these commands in the installed environment with provider settings
+and credentials supplied independently of portal settings.
+
+```sh
+SHARED_REGISTRY=true python -I -m portal.worker collector
+SHARED_REGISTRY=true python -I -m portal.worker rules_miner mine
+SHARED_REGISTRY=true python -I -m portal.worker rules_miner retry
+```
+
+For Helm set `sharedRegistry: true`. Collection and mining CronJobs can omit
+`repo` to use all eligible entries. Set a single `repo` to narrow a job.
+Index jobs still require a repository. Omit `mcp.repos` to follow all active
+repositories or supply a comma-separated ceiling. For example, alongside
+the normal image, credentials and provider values, use
+
+```yaml
+sharedRegistry: true
+cronJobs:
+  daily: {action: collect, schedule: "0 2 * * *"}
+  weekly: {action: mine, schedule: "0 6 * * 1"}
+```
+
+MCP checks the snapshot on every lookup. Scheduled workers read it at
+launch. Explicit `REPOS` limits either consumer to the intersection.
+Mining and retry also require `mine: true`. An empty scope returns no
+repositories and launches no work. Missing or invalid snapshots fail
+closed. Changes take effect after publication and leave in-flight work
+and archived history intact. Direct collector and miner CLIs retain their
+existing configuration.
+
+Check `GET /api/settings` for `registry` (disabled, published or stale).
+If publication fails, SQLite retains the change and readers may still use
+the last published snapshot, including removed repositories. Pause readers
+and schedules for urgent revocations. Repair storage access, use **Retry
+publication** in the console or restart the portal and verify MCP's
+`list_repos` before resuming. Restore the authoritative database before
+starting a replacement portal to avoid overwriting the snapshot.

@@ -234,3 +234,31 @@ def test_mcp_review_similar(review, monkeypatch, history):
     with pytest.raises(RuntimeError):
         call("lib", "a" * 64, patches)
     assert factory.return_value.generate.call_count == 1
+
+
+def test_dynamic_registry(monkeypatch):
+    from core.registry import RegistryHistory, active_repos
+
+    store = Mock()
+    monkeypatch.setenv("REPOS", "example/lib,example/ui")
+    tools = make_tool_impls(RegistryHistory(store), Mock())
+    entries = [
+        dict(repo="example/lib", mine=True),
+        dict(repo="sample/ui", mine=True),
+        dict(repo="example/ui", mine=False),
+    ]
+    store.read.return_value = json.dumps(dict(version=1, repos=entries))
+    assert active_repos(store, mining=True) == ["example/lib"]
+    assert [r["name"] for r in tools["list_repos"]()] == ["example/lib", "example/ui"]
+    store.read.return_value = json.dumps(dict(version=1, repos=[]))
+    with pytest.raises(ValueError):
+        tools["get_pr_record"]("lib", 3)
+    for bad in [
+        None,
+        "{}",
+        '{"version":1,"repos":[{"repo":"example/lib","mine":1}]}',
+        json.dumps(dict(version=1, repos=entries * 2)),
+    ]:
+        store.read.return_value = bad
+        with pytest.raises(ValueError):
+            tools["list_repos"]()

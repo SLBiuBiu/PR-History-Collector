@@ -69,6 +69,10 @@ def enqueue(state, background, runner, action, repo, env, user=None):
                     VALUES(?,?,'running','',?) RETURNING *""",
                 (repo, action, now()),
             ).fetchone()
+            if action == "backfill":
+                db.execute(
+                    "UPDATE repos SET backfill_id=? WHERE repo=? AND state='pending_backfill'", (row["id"], repo)
+                )
             if user is not None:
                 audit(db, user, action, repo, f"Run #{row['id']}")
             if job_name:
@@ -99,11 +103,7 @@ def enqueue(state, background, runner, action, repo, env, user=None):
         finally:
             if lock:
                 lock.close()
-        with state.connect() as db:
-            db.execute(
-                "UPDATE runs SET status=?,message=?,finished=? WHERE id=? AND status='running'",
-                ("failed" if message else "succeeded", message, now(), row["id"]),
-            )
+        state.finish(row["id"], message)
 
     background.add_task(execute)
     return dict(row)

@@ -108,3 +108,34 @@ def breakdown(records):
         "unpriced_runs": unpriced,
         "estimated_usd": groups["by_basis"].get("embedding_estimate"),
     }
+
+
+def repository_details(history, rows, runs):
+    latest = {}
+
+    def update(repo, kind, started, status):
+        if kind in {"collect", "backfill"}:
+            group = "collection"
+        elif kind in {"mine", "retry-mine"}:
+            group = "mining"
+        else:
+            return
+        previous = latest.get((repo, group))
+        if not previous or (started or "") >= (previous["started_at"] or ""):
+            latest[repo, group] = dict(started_at=started, status=status)
+
+    for run in stored_runs(history):
+        for repo in run["repos"]:
+            update(repo, run["kind"], run["started_at"], run["status"])
+    for run in runs:
+        started = datetime.fromtimestamp(run["started"], UTC).isoformat()
+        update(run["repo"], run["action"], started, run["status"])
+    for row in rows:
+        repo = row["repo"]
+        doc = candidate(history, repo)
+        row.update(
+            pr_count=pr_count(history, repo),
+            collection=latest.get((repo, "collection")),
+            mining=latest.get((repo, "mining")),
+            rules="none" if not doc else "approved" if doc["approved"] else "candidate",
+        )
