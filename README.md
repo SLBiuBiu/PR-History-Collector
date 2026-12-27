@@ -14,6 +14,18 @@ The silent demo uses sample data and simulated jobs in the real portal. The fina
 
 [Project site](https://the-peretz.github.io/PR-History-Collector/) · [Latest release and checksums](https://github.com/the-peretz/PR-History-Collector/releases/latest) · [Apache 2.0](https://github.com/the-peretz/PR-History-Collector/blob/main/LICENSE). See [validation results and limitations](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/development/validation.md).
 
+## Install a release
+
+Choose [PyPI](https://pypi.org/project/pr-collector/) for Python 3.12+ on Linux or macOS, or [GHCR](https://github.com/users/the-peretz/packages/container/package/pr-history-collector) for Linux AMD64 and ARM64.
+
+| Install | Command |
+| --- | --- |
+| Python CLI in a virtual environment | `python -m pip install pr-collector==0.1.1` |
+| Python with the web console | `python -m pip install 'pr-collector[portal]==0.1.1'` |
+| Container image | `docker pull ghcr.io/the-peretz/pr-history-collector:0.1.1` |
+
+Follow the [distribution guide](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/distribution.md) to verify signatures, start the portal or configure persistent volumes.
+
 ## Try the examples without credentials
 
 From a checkout with Python 3.12 and uv on Linux or macOS, run
@@ -23,8 +35,6 @@ uv run --frozen python examples/demo.py --output demo-history
 ```
 
 The first run installs dependencies. The [example datasets](https://github.com/the-peretz/PR-History-Collector/blob/main/examples/README.md) use synthetic reviews and precomputed observations. You can inspect the proposed rules and their source PRs without a GitHub App, cloud account or model key.
-
-For the Python wheel, container images and signature verification, see the [distribution guide](https://github.com/the-peretz/PR-History-Collector/blob/main/docs/distribution.md).
 
 ## Run the private portal
 

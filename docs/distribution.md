@@ -11,9 +11,9 @@ python -m pip install './pr_collector-0.1.1-py3-none-any.whl[portal]'
 portal-api
 ```
 
-The console listens on [loopback](http://127.0.0.1:8080/). Use a private working directory and read the one-time secret from `.portal/bootstrap.secret` in a second terminal. For the collector alone, omit `[portal]`. Additional extras are `mcp` and `pgvector`. The PyPI equivalent, once the [matching release](https://pypi.org/project/pr-collector/0.1.1/) and hashes have been confirmed, is `python -m pip install 'pr-collector[portal]==0.1.1'`.
+The console listens on [loopback](http://127.0.0.1:8080/). Use a private working directory and read the one-time secret from `.portal/bootstrap.secret` in a second terminal. For the collector alone, omit `[portal]`. Additional extras are `mcp` and `pgvector`. The [PyPI release](https://pypi.org/project/pr-collector/0.1.1/) has the same wheel and source hashes. Install it with `python -m pip install 'pr-collector[portal]==0.1.1'`.
 
-For a prebuilt container, use Docker on Linux or Docker Desktop. Private packages require a GitHub login with package read access. Run this in a terminal and leave it open while exploring.
+For a prebuilt container, use Docker on Linux or Docker Desktop. The [published image](https://github.com/users/the-peretz/packages/container/package/pr-history-collector) supports anonymous pulls on Linux AMD64 and ARM64. Run this in a terminal and leave it open while exploring.
 
 ```sh
 docker run --rm --name pr-history-portal -p 127.0.0.1:8080:8080 \
