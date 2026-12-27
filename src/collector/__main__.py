@@ -1,0 +1,165 @@
+from __future__ import annotations
+import datetime as dt
+import json
+import logging
+import os
+import signal
+import sys
+from contextlib import ExitStack
+
+from . import metrics
+from .config import DEFAULT_AWS_REGION, Config, ConfigError
+from .repo_config import REPOS_CONFIG_KEY, load_repo_config, set_repo_state
+from .run_lock import acquire_collector_lock, release_collector_lock
+from .run_record import recorder_from_env
+from .spend_guard import SpendGuard
+from .spend_state import SpendState
+
+log = logging.getLogger("collector.__main__")
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+SIGTERM_EXIT_CODE = 143
+COST_BASIS = "embedding_estimate"
+
+
+def _stop_on_sigterm(signum, frame) -> None:
+    raise SystemExit(SIGTERM_EXIT_CODE)
+
+
+def _cloudwatch_client(boto3, region: str):
+    try:
+        return boto3.client("cloudwatch", region_name=region), None
+    except Exception as exc:
+        log.error("cloudwatch_client_failed error=%s: %s", type(exc).__name__, exc)
+        return None, exc
+
+
+def _report_startup_failure(cw, namespace: str, exc: BaseException) -> None:
+    log.error("startup_failed error=%s: %s", type(exc).__name__, exc)
+    if cw is None:
+        return
+    try:
+        metrics.emit_many(cw, namespace, [("RunFailed", 1.0, "Count")])
+    except Exception as emit_exc:
+        log.error("metrics_emit_failed error=%s: %s", type(emit_exc).__name__, emit_exc)
+
+
+def _run_cost(guard: SpendGuard, seeded_tokens: int) -> float:
+    return (guard.tokens - seeded_tokens) / 1000.0 * guard.rate_per_1k
+
+
+def _read_config() -> Config:
+    try:
+        return Config.from_env()
+    except ConfigError as exc:
+        # Both validation messages and chained parser errors can contain raw input.
+        variable = str(exc).partition(" ")[0].removesuffix(":")
+        if variable in {
+            "REPOS",
+            "SPEND_LIMIT_USD",
+            "SINCE_MONTHS",
+            "GITHUB_INSTALLATION_ID",
+            "KB_ID",
+            "KB_DATA_SOURCE_ID",
+        }:
+            raise ConfigError(f"Invalid configuration for {variable}") from None
+        raise ConfigError("Invalid collector configuration") from None
+
+
+def main() -> None:
+    import boto3
+    import httpx
+
+    from .collector import NAMESPACE, run
+    from .github_auth import TokenProvider
+    from .github_client import GitHubClient
+    from .redact import redact
+    from .storage import Storage
+
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO, format=LOG_FORMAT)
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
+    cw, cw_error = _cloudwatch_client(boto3, os.environ.get("AWS_REGION", DEFAULT_AWS_REGION))
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    with ExitStack() as stack:
+        try:
+            cfg = _read_config()
+            if cw_error is not None:
+                raise cw_error
+            http = stack.enter_context(httpx.Client(timeout=30))
+            tp = TokenProvider(cfg.github_app_id, cfg.github_installation_id, cfg.github_private_key_pem, http)
+            gh = GitHubClient(tp, http)
+            s3 = boto3.client("s3", region_name=cfg.aws_region)
+            agent = boto3.client("bedrock-agent", region_name=cfg.aws_region)
+            spend_state = SpendState(s3, cfg.s3_bucket)
+            seeded_tokens = spend_state.read_pending_tokens()
+            guard = SpendGuard(cfg.spend_limit_usd, initial_tokens=seeded_tokens)
+            if cfg.repos_from_lake:
+                entries, _ = load_repo_config(s3, cfg.s3_bucket)
+                cfg.repos = [e.full_name for e in entries if e.state == "active"]
+                if not cfg.repos:
+                    raise ConfigError(f"no active repos in {REPOS_CONFIG_KEY}")
+        except BaseException as exc:
+            _report_startup_failure(cw, NAMESPACE, exc)
+            raise
+        storage = Storage(cfg.s3_bucket, s3)
+        now = dt.datetime.now(dt.timezone.utc)
+        recorder = recorder_from_env(s3, cfg.s3_bucket, "backfill" if cfg.full_backfill else "collect", cfg.repos, now)
+        recorder.start()
+        try:
+            lock_etag = acquire_collector_lock(s3, cfg.s3_bucket, recorder.run_id, now)
+        except BaseException as exc:
+            recorder.finish(
+                "failed", counts={}, input_tokens=0, output_tokens=0, est_cost_usd=0.0, cost_basis=COST_BASIS, error=exc
+            )
+            _report_startup_failure(cw, NAMESPACE, exc)
+            raise
+        if lock_etag is None:
+            log.warning("collector_locked run_id=%s", recorder.run_id)
+            metrics.emit(cw, NAMESPACE, "CollectorSkippedLocked", 1.0)
+            recorder.finish(
+                "skipped_locked", counts={}, input_tokens=0, output_tokens=0, est_cost_usd=0.0, cost_basis=COST_BASIS
+            )
+            print(json.dumps({"skipped": "locked"}))
+            return
+        try:
+            try:
+                summary = run(cfg, gh, storage, guard, cw, agent, redact, now_iso, spend_state=spend_state)
+            except BaseException as exc:
+                recorder.finish(
+                    "failed",
+                    counts={},
+                    input_tokens=guard.tokens - seeded_tokens,
+                    output_tokens=0,
+                    est_cost_usd=_run_cost(guard, seeded_tokens),
+                    cost_basis=COST_BASIS,
+                    error=exc,
+                )
+                raise
+            status = "spend_halted" if summary.get("halted") else "failed" if summary["run_failed"] else "succeeded"
+            recorder.finish(
+                status,
+                counts={
+                    k: summary.get(k) for k in ("collected", "diff_unavailable", "repos_failed", "ingestion_job_id")
+                },
+                input_tokens=guard.tokens - seeded_tokens,
+                output_tokens=0,
+                est_cost_usd=_run_cost(guard, seeded_tokens),
+                cost_basis=COST_BASIS,
+            )
+            if cfg.full_backfill and status == "succeeded":
+                for full_name in cfg.repos:
+                    org, repo = full_name.split("/", 1)
+                    try:
+                        if not set_repo_state(s3, cfg.s3_bucket, org, repo, "active", now_iso):
+                            log.warning("backfill_repo_not_in_list repo=%s", full_name)
+                    except Exception as exc:
+                        log.error("repo_activation_failed repo=%s error=%s: %s", full_name, type(exc).__name__, exc)
+        finally:
+            release_collector_lock(s3, cfg.s3_bucket, lock_etag)
+    print(json.dumps(summary))
+    log.info("run_summary %s", json.dumps(summary, sort_keys=True))
+    if summary["run_failed"]:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
