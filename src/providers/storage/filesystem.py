@@ -9,12 +9,19 @@ from pathlib import Path
 from core.storage import repository_lock_key
 
 
+def _require_private_directory(info: os.stat_result) -> None:
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise PermissionError("Storage directories must belong to the current user and deny group and other access")
+
+
 class FileStore:
     def __init__(self, root: str | Path):
         self.root = Path(root).absolute()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.root.is_symlink():
+        info = self.root.lstat()
+        if stat.S_ISLNK(info.st_mode):
             raise ValueError("Storage root must not be a symlink")
+        _require_private_directory(info)
 
     @contextmanager
     def _parent(self, key: str, *, create: bool) -> Iterator[tuple[int, str]]:
@@ -27,12 +34,14 @@ class FileStore:
         with ExitStack() as stack:
             parent = os.open(self.root, flags)
             stack.callback(os.close, parent)
+            _require_private_directory(os.fstat(parent))
             for part in parts[:-1]:
                 if create:
                     with suppress(FileExistsError):
                         os.mkdir(part, mode=0o700, dir_fd=parent)
                 parent = os.open(part, flags, dir_fd=parent)
                 stack.callback(os.close, parent)
+                _require_private_directory(os.fstat(parent))
             yield parent, parts[-1]
 
     def read(self, key: str) -> bytes | None:

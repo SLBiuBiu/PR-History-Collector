@@ -108,3 +108,40 @@ def test_refuse_symlinks(tmp_path):
             store.write(key, b"bad", "text/plain")
     assert (outside / "data").read_bytes() == b"original"
     assert (tmp_path / "file").is_symlink()
+
+
+@pytest.mark.parametrize("mode", [0o750, 0o701])
+def test_refuse_shared_root_without_changing_permissions(tmp_path, mode):
+    root = tmp_path / "lake"
+    root.mkdir()
+    root.chmod(mode)
+    with pytest.raises(PermissionError):
+        FileStore(root)
+    assert stat.S_IMODE(root.stat().st_mode) == mode
+
+
+@pytest.mark.parametrize("shared", ["lake", "lake/dir"])
+def test_recheck_private_directories_on_access(tmp_path, shared):
+    root = tmp_path / "lake"
+    root.mkdir(mode=0o700)
+    (root / "dir").mkdir(mode=0o700)
+    store = FileStore(root)
+    store.write("dir/item", b"before", "text/plain")
+    assert store.read("dir/item") == b"before"
+
+    (tmp_path / shared).chmod(0o755)
+    with pytest.raises(PermissionError):
+        store.read("dir/item")
+    with pytest.raises(PermissionError):
+        store.write("dir/item", b"after", "text/plain")
+    assert (root / "dir/item").read_bytes() == b"before"
+    assert stat.S_IMODE((tmp_path / shared).stat().st_mode) == 0o755
+
+
+def test_refuse_other_owner(tmp_path, monkeypatch):
+    root = tmp_path / "lake"
+    root.mkdir(mode=0o700)
+    other_uid = os.geteuid() + 1
+    monkeypatch.setattr(os, "geteuid", lambda: other_uid)
+    with pytest.raises(PermissionError):
+        FileStore(root)
