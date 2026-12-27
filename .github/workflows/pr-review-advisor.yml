@@ -246,13 +246,28 @@ jobs:
               if pr["state"] != "open" or pr["head"]["sha"] != sha or pr["head"]["repo"]["full_name"] != repo:
                   return
               locations = None
+              stamp = ""
               if doc and doc.get("ai_review") is True and os.getenv("ENABLE_AI_REVIEW") == "true":
-                  try:
-                      locations = review(github, repo, number, doc)
-                  except Exception:
-                      # Keep the title-based checklist available even if review fails.
+                  base = pr["base"]["sha"]
+                  if not re.fullmatch("[0-9a-f]{40}", base):
+                      return
+                  snapshot = f"\n\n<!-- pr-history-collector:review:v1 {sha} {base} {doc['rules_hash']}"
+                  flagged = snapshot + " flagged -->"
+                  empty = snapshot + " empty -->"
+                  if previous and previous["body"].endswith(flagged):
+                      return
+                  if previous and previous["body"].endswith(empty):
+                      # Title edits can change checklist ranking without requiring another model call.
                       locations = []
-              body = checklist(repo, sha, pr["title"], doc, locations)
+                      stamp = empty
+                  else:
+                      try:
+                          locations = review(github, repo, number, doc)
+                          stamp = flagged if locations else empty
+                      except Exception:
+                          # An uncached fallback permits another attempt on the next event.
+                          locations = []
+              body = checklist(repo, sha, pr["title"], doc, locations) + stamp
               if previous and previous["body"] == body:
                   return
               if guidance(repo) != doc:

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from textwrap import dedent
 
@@ -21,6 +22,7 @@ DOC = {
 @pytest.fixture
 def service(monkeypatch, tmp_path):
     pr = {"head": {"repo": {"full_name": REPO}, "sha": SHA}, "state": "open", "title": "Rollback @malicious"}
+    pr["base"] = {"sha": "a" * 40}
     event = tmp_path / "event.json"
     event.write_text(json.dumps({"pull_request": pr, "number": 3}))
     for key, value in {
@@ -39,6 +41,7 @@ def service(monkeypatch, tmp_path):
         if url == URL:
             assert token == "mcp-test"
             if payload["params"]["name"] == "review_changes":
+                state["reviews"] = state.get("reviews", 0) + 1
                 if state.get("push"):
                     state["pr"] = dict(state["pr"], head=dict(state["pr"]["head"], sha="f" * 40))
                 state["args"] = payload["params"]["arguments"]
@@ -197,6 +200,8 @@ def test_advisor_review_both_opt_ins(service, monkeypatch):
     service["comments"] = [marked(body)]
     advisor.main()
     assert not service["writes"]
+    assert service["reviews"] == 1
+    service["pr"]["base"]["sha"] = "b" * 40
     service["response"] = {"findings": [[0, 0, 10]]}
     advisor.main()
     assert "Potential" not in service["writes"].pop()[2]
@@ -232,3 +237,35 @@ def test_advisor_patch_bounds(service, monkeypatch):
     advisor.main()
     assert service["args"]["files"] == [service["files"][-1]]
     assert "title matching only" in service["writes"].pop()[2]
+
+
+@pytest.mark.parametrize("findings", [[], [[0, 0, 2]]])
+@pytest.mark.parametrize("change", ["base", "head", "rules"])
+def test_advisor_paid_review_reuse(service, monkeypatch, findings, change):
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    service.update(
+        docs=[dict(DOC, ai_review=True)],
+        files=[dict(filename="a", patch="@@ -1 +2 @@\n+code")],
+        response={"findings": findings},
+    )
+    advisor.main()
+    service["comments"] = [marked(service["writes"].pop()[2])]
+    service["calls"].clear()
+    del service["response"]  # Temporary failure if called.
+    advisor.main()
+    assert service["reviews"] == 1 and not service["writes"]
+    assert not any("/files?" in url for url in service["calls"])
+    if change == "rules":
+        service["docs"][0]["rules_hash"] = "b" * 64
+    else:
+        service["pr"][change]["sha"] = "c" * 40
+        event = Path(os.environ["GITHUB_EVENT_PATH"])
+        event.write_text(json.dumps({"pull_request": service["pr"], "number": 3}))
+    advisor.main()
+    assert service["reviews"] == 2
+    fallback = service["writes"].pop()[2]
+    assert "title matching only" in fallback and "Potential" not in fallback
+    service["comments"] = [marked(fallback)]
+    service["response"] = {"findings": [[0, 0, 2]]}
+    advisor.main()
+    assert service["reviews"] == 3 and "Potential" in service["writes"].pop()[2]

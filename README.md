@@ -403,3 +403,12 @@ Treat them as leads for human review. Untrusted patches can influence the
 model, GitHub can omit or truncate patches, and a valid line reference cannot
 establish a violation. Empty results, invalid responses and review failures
 fall back to title matching when guidance remains available and current.
+
+After a successful review the bot stores the head SHA, base SHA and approved
+rules hash in a hidden comment marker. Events with the same snapshot reuse
+the result without fetching patches or calling the model again, even when
+there were no findings. Title edits can still reorder an empty review's
+checklist. A model outage therefore leaves current findings intact. Changing
+either commit or the guidance hash triggers a new review on the next event.
+If that attempt fails, the fallback checklist has no review marker so later
+events can retry. Deleting the comment also removes the cached result.
