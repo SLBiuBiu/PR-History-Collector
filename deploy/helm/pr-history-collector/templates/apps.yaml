@@ -120,6 +120,7 @@ spec:
             {{- else }}
             - {name: MCP_HOST, value: "0.0.0.0"}
             - {name: REPOS, value: {{ required "Set mcp.repos" $.Values.mcp.repos | quote }}}
+            {{- include "history.mcp" $ | nindent 12 }}
             - name: MCP_BEARER_TOKEN
               valueFrom:
                 secretKeyRef: {name: {{ required "Set mcp.existingSecret" $.Values.mcp.existingSecret | quote }}, key: MCP_BEARER_TOKEN}

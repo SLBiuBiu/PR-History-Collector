@@ -12,6 +12,12 @@ Create Secrets in the target namespace through your secret manager. Keep credent
 * `portal.existingSecret` can supply `PORTAL_BOOTSTRAP_SECRET` or `OIDC_CLIENT_SECRET`. For OIDC configure `portal.oidc` with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_ADMIN_SUBJECTS` and `OIDC_READER_SUBJECTS`. Set `portal.auth: oidc` to disable local login after verifying access.
 * Optional `mcp.enabled: true` requires `mcp.existingSecret` with `MCP_BEARER_TOKEN` and a comma-separated `mcp.repos` allowlist.
 
+MCP defaults to direct history access. Enable additional features individually using boolean values. MCP uses chart `env` settings independently of portal edits. Additional MCP credentials always come from `mcp.existingSecret`.
+
+* `mcp.search: true` uses `VECTOR_PROVIDER`. For `bedrock`, configure managed S3 ingestion as described below and grant the MCP role retrieval access. For `pgvector`, add a read-only `PGVECTOR_DSN` key, `EMBEDDING_DIMENSIONS` and the embedding model settings.
+* `mcp.aiReview: true` enables model review of patches. Configure the AI model settings and `AI_OUTPUT_USD_PER_MILLION`. Review can send redacted changes and retrieved context to the selected provider.
+* For each model, use the `AI_` or `EMBEDDING_` prefix with `PROVIDER`, `MODEL`, `BUDGET_USD` and `INPUT_USD_PER_MILLION`. Budgets and rates must be positive. Budgets reset on process restart. Grant model invocation to the MCP role for Bedrock, supply an `OPENAI_API_KEY` key for OpenAI or set an HTTPS `OLLAMA_BASE_URL` for Ollama.
+
 Example operator values for a scheduled collection follow. Omit `cronJobs` to run manually. Schedules use the controller's time zone. Each schedule accepts one lowercase repository and one of `collect`, `mine`, `retry-mine`, `index` or `retry-index`. Scheduled jobs read the chart's non-secret `env` settings independently of portal edits. Supply provider, model, pricing, budgets and dimensions as applicable before enabling paid actions.
 
 ```yaml

@@ -64,6 +64,7 @@ def test_aws():
         {"env": {"OPENAI_API_KEY": "invalid"}},
         {"secretKeys": ["OIDC_CLIENT_SECRET"], "existingSecret": "demo"},
         {"storage": {"provider": "s3"}},
+        {"mcp": {"aiReview": "false"}},
         {"cronJobs": {"daily": {"action": "exec", "repo": "org/name", "schedule": "* * * * *"}}},
     ],
 )
@@ -80,3 +81,51 @@ def test_private_directories():
     aws = render(storage=dict(provider="s3", bucket="sample-bucket"))
     (init,) = aws["demo-portalDeployment"]["spec"]["template"]["spec"]["initContainers"]
     assert "/history/private" not in str(init)
+
+
+def mcp_env(settings, **flags):
+    docs = render(
+        storage=dict(provider="s3", bucket="history"),
+        mcp=dict(enabled=True, existingSecret="reader", repos="org/name", **flags),
+        env=settings,
+    )
+    (container,) = docs["demo-mcpDeployment"]["spec"]["template"]["spec"]["containers"]
+    return {entry["name"]: entry for entry in container["env"]}
+
+
+def test_explicit_mcp_bedrock():
+    settings = dict(
+        VECTOR_PROVIDER="bedrock",
+        INGESTION_PROVIDER="bedrock",
+        KB_ID="kb",
+        KB_DATA_SOURCE_ID="ds",
+        AI_PROVIDER="bedrock",
+        AI_MODEL="model",
+        AI_BUDGET_USD="1",
+        AI_INPUT_USD_PER_MILLION="1",
+        AI_OUTPUT_USD_PER_MILLION="1",
+    )
+    assert not set(mcp_env(settings)).intersection(settings)
+    env = mcp_env(settings, search=True)
+    assert env["KB_ID"]["value"] == "kb" and "AI_PROVIDER" not in env
+    env = mcp_env(settings, aiReview=True)
+    assert env["ENABLE_AI_REVIEW"]["value"] == "true" and "VECTOR_PROVIDER" not in env
+    env = mcp_env(settings, aiReview=True, search=True)
+    assert all(env[key]["value"] == value for key, value in settings.items())
+    assert [key for key, item in env.items() if "valueFrom" in item] == ["MCP_BEARER_TOKEN"]
+
+
+def test_explicit_mcp_pgvector():
+    settings = dict(
+        VECTOR_PROVIDER="pgvector",
+        EMBEDDING_PROVIDER="openai",
+        EMBEDDING_MODEL="embed",
+        EMBEDDING_DIMENSIONS="256",
+        EMBEDDING_BUDGET_USD="1",
+        EMBEDDING_INPUT_USD_PER_MILLION="2",
+        OPENAI_BASE_URL="https://example.org/v1",
+    )
+    env = mcp_env(settings, search=True)
+    assert all(env[key]["value"] == value for key, value in settings.items())
+    for key in ["PGVECTOR_DSN", "OPENAI_API_KEY"]:
+        assert env[key]["valueFrom"]["secretKeyRef"] == dict(name="reader", key=key)

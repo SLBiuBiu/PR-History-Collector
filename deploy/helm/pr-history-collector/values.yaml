@@ -29,6 +29,8 @@ portal:
   existingSecret: ""
 mcp:
   enabled: false
+  search: false
+  aiReview: false
   existingSecret: ""
   repos: ""
 cronJobs: {}
