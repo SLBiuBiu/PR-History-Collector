@@ -22,6 +22,7 @@ DOC = {
 @pytest.fixture
 def service(monkeypatch, tmp_path):
     monkeypatch.delenv("ENABLE_SIMILAR_PRS", raising=False)
+    monkeypatch.delenv("ENABLE_EXPANDED_REVIEW", raising=False)
     monkeypatch.delenv("ENABLE_AI_REVIEW", raising=False)
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
     pr = {"head": {"repo": {"full_name": REPO}, "sha": SHA}, "state": "open", "title": "Rollback @malicious"}
@@ -51,6 +52,9 @@ def service(monkeypatch, tmp_path):
                 if state.get("push"):
                     state["pr"] = dict(state["pr"], head=dict(state["pr"]["head"], sha="f" * 40))
                 state["args"] = payload["params"]["arguments"]
+                state.setdefault("batches", []).append(state["args"])
+                if "responses" in state:
+                    return {"result": {"structuredContent": state["responses"].pop(0)}}
                 return {"result": {"structuredContent": state["response"]}}
             assert payload["params"] == {"name": "get_repo_rules", "arguments": {"repo": REPO}}
             docs = state["docs"]
@@ -60,7 +64,10 @@ def service(monkeypatch, tmp_path):
         if method != "GET":
             state["writes"].append((method, url, payload["body"]))
         elif "/pulls/3/files?" in url:
-            return state["files"]
+            page = int(url.split("&page=")[1]) if "&page=" in url else 1
+            return state["files"][10 * (page - 1) : 10 * page]
+        elif "/pulls/3/commits?" in url:
+            return state["commits"]
         elif url.endswith("/pulls/3"):
             return state["pr"]
         else:
@@ -336,3 +343,65 @@ def test_similar_and_ai_independent_cache(service, monkeypatch):
     body = service["writes"].pop()[2]
     assert "Potential" in body and "/pull/18" not in body and "@untrusted" not in body
     assert service["reviews"] == 1
+
+
+def test_expanded_review(service, monkeypatch):
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    patch = "@@ -0,0 +2 @@\n+code"
+    service.update(
+        docs=[dict(DOC, ai_review=True)],
+        files=[dict(filename=str(i), patch=patch) for i in range(11)],
+        response={"findings": []},
+        commits=[dict(commit=dict(message="Fix @untrusted\nprivate"))],
+    )
+    advisor.main()
+    service["comments"] = [marked(service["writes"].pop()[2])]
+    assert service["reviews"] == 1 and "commits" not in service["args"]
+    monkeypatch.setenv("ENABLE_EXPANDED_REVIEW", "true")
+    service["responses"] = [{"findings": [[0, 0, 3]]}, {"findings": [[0, 0, 2]]}]
+    advisor.main()
+    body = service["writes"].pop()[2]
+    assert service["reviews"] == 3 and service["args"]["files"][0]["filename"] == "10"
+    assert service["args"]["commits"] == ["Fix @untrusted"]
+    assert "line 2" in body and "line 3" not in body and "@untrusted" not in body and "failed" in body
+    service["comments"] = [marked(body)]
+    del service["responses"]
+    advisor.main()
+    service["comments"] = [marked(service["writes"].pop()[2])]
+    advisor.main()
+    assert service["reviews"] == 5 and not service["writes"]
+
+
+def test_expanded_limits(service, monkeypatch):
+    monkeypatch.setenv("ENABLE_AI_REVIEW", "true")
+    monkeypatch.setenv("ENABLE_EXPANDED_REVIEW", "true")
+    patch = "@@ -0,0 +21,5000 @@\n" + "+code\n" * 5000
+    service.update(
+        docs=[dict(DOC, ai_review=True)],
+        files=[dict(filename="@bad")] + [dict(filename=str(i), patch=patch) for i in range(50)],
+        response={"findings": []},
+        commits=[],
+    )
+    service["pr"]["changed_files"] = 51
+    advisor.main()
+    body = service["writes"].pop()[2]
+    assert "missing" in body and "truncated" in body and "@bad" not in body
+    assert service["reviews"] == 4 and sum("/files?" in url for url in service["calls"]) == 4
+    lines = []
+    for batch in service["batches"]:
+        assert sum(len(f["patch"]) for f in batch["files"]) <= 24000
+        for file in batch["files"]:
+            if file["filename"] == "0":
+                lines.extend(sorted(advisor.added_lines(file["patch"])))
+    assert lines == list(range(21, 5021))
+
+
+def test_expanded_review_skips_oversized_lines_and_multiline_secrets():
+    notices = set()
+    patch = "@@ -1,2 +4,3 @@\n line\n-" + "s" * 25000 + "\n+" + "x" * 25000 + "\n+safe\n@@ -4 +42 @@\n+@@ -1 +1 @@"
+    parts = list(advisor.patch_parts(dict(filename="file", patch=patch), True, notices))
+    assert notices == {advisor.TRUNCATED}
+    assert [advisor.added_lines(part) for part in parts] == [{6}, {42}]
+    assert all("x" not in part for part in parts)
+    pem = patch + "\n+-----BEGIN PRIVATE KEY-----\n+do not include"
+    assert not list(advisor.patch_parts(dict(filename="file", patch=pem), True, set()))

@@ -74,12 +74,15 @@ def make_tool_impls(history: History, lookup=None):
                 result["ai_review"] = True
             return apply_budget(dict(status="ok", **result), "Review the complete approved document before use.")
 
-    def hits(repo, query, limit):
+    def hits(repo, query, limit, *, rank=False):
         # Cutting raw input can leave a partial secret that the redactor cannot recognize.
         if len(query) > MAX_QUERY_CHARS:
             raise ValueError("Query too long")
         seen = set()
-        for hit in lookup(repo, query, limit)[:limit]:
+        rows = lookup(repo, query, limit)[:limit]
+        if rank:
+            rows = sorted(rows, key=lambda r: (-r["score"], r["pr_number"], r["text"]))
+        for hit in rows:
             number = hit["pr_number"]
             if hit["repo"] != repo:
                 raise ValueError("Invalid scope")
@@ -87,38 +90,53 @@ def make_tool_impls(history: History, lookup=None):
                 seen.add(number)
                 yield hit
 
-    def search_pr_history(query: str, repo: str, top_k: int = 5) -> list[dict]:
-        """Search one repository by meaning. Returns up to ten distinct PRs with excerpts."""
-        repo = resolve(repo)
+    def search_pr_history(query: str, repo: str | None = None, top_k: int = 5) -> list[dict]:
+        """Search one repo or omit repo to search all allowed repos (maximum 20). Up to ten PRs total."""
+        repos = [resolve(repo)] if repo is not None else sorted(history.repos)
+        if len(repos) > 20:
+            raise ValueError("Too many repositories. Specify repo.")
+        limit = max(1, min(top_k, MAX_TOP_K))
         with _provider():
-            results = [
-                dict(hit, text=truncate_text(hit["text"], MAX_SEARCH_HIT_CHARS))
-                for hit in hits(repo, query, max(1, min(top_k, MAX_TOP_K)))
-            ]
+            rows = []
+            for name in repos:
+                rows.extend(hits(history.require(name), query, limit, rank=repo is None))
+            if repo is None:
+                if sorted(history.repos) != repos:
+                    raise ValueError
+                rows.sort(key=lambda r: (-r["score"], r["repo"], r["pr_number"]))
+            results = [dict(hit, text=truncate_text(hit["text"], MAX_SEARCH_HIT_CHARS)) for hit in rows[:limit]]
             return apply_budget(results, "Narrow the query or reduce top_k.")
+
+    def similar_records(repo, title, paths, count):
+        query = f"{title}\nFiles changed: {', '.join(paths)}"
+        for hit in hits(repo, query, 20):
+            record = history.record(repo, hit["pr_number"])
+            if record is not None:
+                yield record, hit["score"]
+                count -= 1
+                if not count:
+                    break
 
     def get_similar_prs(title: str, files_changed: list[str], repo: str) -> list[dict]:
         """Find up to five similar PRs. The combined title and file query must fit in 4,096 characters."""
         repo = resolve(repo)
-        query = f"{title}\nFiles changed: {', '.join(files_changed)}"
         with _provider():
-            results = []
-            for hit in hits(repo, query, 20):
-                record = history.record(repo, hit["pr_number"])
-                if record is not None:
-                    results.append(dict(summarize_pr(record), repo=repo, score=hit["score"]))
-                    if len(results) == 5:
-                        break
+            results = [
+                dict(summarize_pr(record), repo=repo, score=score)
+                for record, score in similar_records(repo, title, files_changed, 5)
+            ]
             return apply_budget(results, "Use a more specific title.")
 
-    def review_changes(repo: str, rules_hash: str, files: list[dict[str, str]]) -> dict:
-        """Review up to ten filename/patch pairs against a verified snapshot. Returns rule/file indices and lines."""
+    def review_changes(
+        repo: str, rules_hash: str, files: list[dict[str, str]], commits: list[str] | None = None
+    ) -> dict:
+        """Review ten filename/patch pairs against verified guidance. Optional commit subjects enable review context."""
         repo = resolve(repo)
         with _provider():
             doc = approved_rules(history, repo)
             if not doc or doc["rules_hash"] != rules_hash:
                 raise ValueError
-            findings = suggest(generator, get_similar_prs, repo, doc["rules"], files)
+            findings = suggest(generator, similar_records, repo, doc["rules"], files, commits)
             if approved_rules(history, repo) != doc:
                 raise ValueError
             return {"findings": findings}

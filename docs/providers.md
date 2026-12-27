@@ -310,7 +310,7 @@ behind a trusted TLS proxy with restricted network access. Authenticated
 `GET /health` returns `{"status":"ok"}` to check the server process. It does
 not access history or call a provider.
 
-- `list_repos()` lists allowed repositories. Other tools require `repo` as
+- `list_repos()` lists allowed repositories. Except for history search, other tools require `repo` as
   `owner/name` or a unique short name, case-insensitive.
 - `get_pr_record(repo, pr_number)` summarizes bot activity and omits diffs by
   default. Set `include_bot_reviews=true` for bot text. Set `include_diff=true`
@@ -318,6 +318,12 @@ not access history or call a provider.
   at most 30,000 diff characters. Text bodies are shortened after 2,000 characters.
 - `get_repo_rules(repo)` returns verified approved rules or `status=not_approved`.
 - `search_pr_history(query, repo, top_k=5)` returns up to ten excerpts.
+  Omit `repo` to search all currently authorized repositories, with one
+  vector query per repository. Above 20 repositories, specify one explicitly.
+  Global search ranks by descending score, then repository and PR number,
+  retaining the best excerpt per repository and PR. The same ten-result and
+  response size limits apply across the entire search. A provider failure or
+  scope change during global search invalidates the result.
   `get_similar_prs(title, files_changed, repo)` returns up to five summaries.
   Only these two tools require a vector provider. Add `--extra pgvector` when using PostgreSQL.
 
@@ -412,7 +418,7 @@ the links and one for the generation context.
    The workflow requires both AI opt-ins before sending patches. Remove the
    variable to resume title matching alone.
 
-The runner sends **raw filenames and patches** over authenticated HTTPS to
+In the default AI mode, the runner sends **raw filenames and patches** over authenticated HTTPS to
 your MCP server. It considers only the first ten GitHub API file entries,
 skipping missing patches, files without additions, paths over 256 characters
 and patches that exceed the remaining 24,000-character total. The server
@@ -432,13 +438,39 @@ model, GitHub can omit or truncate patches, and a valid line reference cannot
 establish a violation. Empty results, invalid responses and review failures
 fall back to title matching when guidance remains available and current.
 
-After a successful review the bot stores the head SHA, base SHA and approved
-rules hash with validated rule indices, file digests and line numbers in a
-hidden comment marker. Upgrading from a v1 review marker triggers a fresh
-review once. Events with the same snapshot reuse
+After a successful review the bot stores the head SHA, base SHA, approved
+rules hash, review mode and coverage notices with validated rule indices,
+file digests and line numbers in a hidden comment marker. Upgrading to
+the v3 marker or changing mode triggers a fresh review once. Events with the same snapshot reuse
 the result without calling the generation model again, even when
 there were no findings. Title edits can still reorder an empty review's
 checklist. A model outage therefore leaves current findings intact. Changing
 either commit or the guidance hash triggers a new review on the next event.
 If that attempt fails, the fallback checklist has no review marker so later
 events can retry. Deleting the comment also removes the cached result.
+
+### Expanded AI review
+
+After enabling AI review on both sides, set the caller repository variable
+`ENABLE_EXPANDED_REVIEW=true`. The workflow reads up to four pages of ten
+files. It makes at most four sequential review calls, each limited to ten
+patches or fragments, 24,000 patch characters and 256 output tokens. Each
+call can also incur one vector search. Separate similar PR links can add one
+more search. The workflow timeout is ten minutes.
+
+Oversized patches contribute contiguous added lines with their original
+line numbers. These fragments omit surrounding context. The workflow skips
+oversized individual lines and oversized patches with private key markers.
+The comment and job summary report detected truncation, missing patches
+and failed requests. Valid findings from successful batches survive a
+partial failure. At most five distinct rules appear. Failed requests prevent
+caching, so the next event can repeat the entire review and its costs.
+
+The runner sends up to ten **raw commit subjects** to MCP, skipping subjects
+over 2,048 characters. The optional `commits` argument to `review_changes`
+enables this context for any authorized AI client. MCP redacts each subject
+before limiting it to 200 characters for generation. With vector search,
+the model also receives a redacted human review or thread excerpt of up to
+300 characters per similar PR from the same repository, up to three per
+batch. Treat this context as untrusted and enable AI access only where
+these data can be shared. Only approved rules can produce findings.

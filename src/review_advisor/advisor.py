@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_FILES = 10
+MAX_BATCHES = 4
 MAX_PATCH_CHARS = 24000
 MAX_PATH_CHARS = 256
 MAX_RULES = 50
@@ -73,18 +74,20 @@ def terms(text):
     return set(re.findall(r"\w{4,}", text.casefold())) - {"this", "that", "with", "from", "when"}
 
 
-def added_lines(patch):
+def added_rows(patch):
     line = None
-    added = set()
     for row in patch.split("\n"):
         header = re.match(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]{1,8})(?:,[0-9]+)? @@", row)
         if header:
             line = int(header[1])
         elif line is not None and row.startswith((" ", "+")):
             if row.startswith("+") and 0 < line < 100_000_000:
-                added.add(line)
+                yield line, row
             line += 1
-    return added
+
+
+def added_lines(patch):
+    return {line for line, _ in added_rows(patch)}
 
 
 def checked_findings(findings, files, rule_count):
@@ -143,26 +146,109 @@ def similar_section(repo, number, pr, changes, previous):
     return RELATED + prefix + ("\nSimilar pull requests · " + ", ".join(links) if links else "")
 
 
-def review(changes, repo, number, doc):
-    files = []
+MISSING = "Some file patches were missing."
+TRUNCATED = "Review coverage was truncated by input or batch limits."
+FAILED = "Some review batches failed."
+CONTEXT = "Commit or file lookup failed."
+NOTICES = (MISSING, TRUNCATED, FAILED, CONTEXT)
+
+
+def patch_parts(change, expanded, notices):
+    patch = change.get("patch")
+    if not patch:
+        notices.add(MISSING)
+        return
+    if not 0 < len(change["filename"]) <= MAX_PATH_CHARS:
+        notices.add(TRUNCATED)
+        return
+    added = added_lines(patch)
+    if change.get("additions", len(added)) > len(added):
+        notices.add(TRUNCATED)
+    if not added:
+        return
+    if len(patch) <= MAX_PATCH_CHARS:
+        yield patch
+        return
+    # Never separate a multiline private key from its opening delimiter.
+    if not expanded or "PRIVATE KEY-----" in patch:
+        notices.add(TRUNCATED)
+        return
+
+    # Reframe contiguous additions as independent hunks. Never slice a source
+    # line, or let diff-looking user content reset the new-file line counter.
+    start = size = 0
+    rows = []
+    for line, row in added_rows(patch):
+        if rows and (line != start + len(rows) or size + len(row) + 40 > MAX_PATCH_CHARS):
+            yield f"@@ -0,0 +{start},{len(rows)} @@\n" + "\n".join(rows)
+            rows = []
+            size = 0
+        if len(row) + 40 > MAX_PATCH_CHARS:
+            notices.add(TRUNCATED)
+            continue
+        if not rows:
+            start = line
+        rows.append(row)
+        size += len(row) + 1
+    if rows:
+        yield f"@@ -0,0 +{start},{len(rows)} @@\n" + "\n".join(rows)
+
+
+def review_batches(changes, expanded, notices):
+    batches = [[]]
     remaining = MAX_PATCH_CHARS
-    for change in changes():
-        patch = change.get("patch")
-        name = change["filename"]
-        if patch and len(patch) <= remaining and 0 < len(name) <= MAX_PATH_CHARS and added_lines(patch):
-            files.append(dict(filename=name, patch=patch))
+    for change in changes:
+        for patch in patch_parts(change, expanded, notices):
+            if len(patch) > remaining or len(batches[-1]) == MAX_FILES:
+                if not expanded:
+                    notices.add(TRUNCATED)
+                    continue
+                if len(batches) == MAX_BATCHES:
+                    notices.add(TRUNCATED)
+                    return batches
+                batches.append([])
+                remaining = MAX_PATCH_CHARS
+            batches[-1].append(dict(filename=change["filename"], patch=patch))
             remaining -= len(patch)
-        if len(files) == MAX_FILES:
-            break
-    if not files:
-        return []
-    result = mcp("review_changes", repo=repo, rules_hash=doc["rules_hash"], files=files)
-    findings = checked_findings(result["findings"], files, len(doc["rules"]))
+    return batches if batches[0] else []
+
+
+def commit_subjects(github, number, pr, notices):
+    subjects = []
+    try:
+        commits = github(f"pulls/{number}/commits?per_page=10")
+        if pr.get("commits", len(commits)) > 10:
+            notices.add(TRUNCATED)
+        for entry in commits[:10]:
+            subject = entry["commit"]["message"].partition("\n")[0]
+            if len(subject) <= 2048:
+                subjects.append(subject)
+            else:
+                notices.add(TRUNCATED)
+    except Exception:
+        notices.add(CONTEXT)
+    return subjects
+
+
+def review(batches, repo, doc, notices, **extra):
     references = []
-    for rule, index, line in findings:
-        # GitHub diff anchors identify the file without reproducing untrusted paths.
-        digest = hashlib.sha256(files[index]["filename"].encode()).hexdigest()
-        references.append([rule, digest, line])
+    seen = set()
+    for files in batches:
+        try:
+            result = mcp("review_changes", repo=repo, rules_hash=doc["rules_hash"], files=files, **extra)
+            findings = checked_findings(result["findings"], files, len(doc["rules"]))
+        except Exception:
+            notices.add(FAILED)
+            continue
+        for rule, index, line in findings:
+            if rule in seen:
+                continue
+            if len(references) == 5:
+                notices.add(TRUNCATED)
+                break
+            seen.add(rule)
+            digest = hashlib.sha256(files[index]["filename"].encode()).hexdigest()
+            references.append([rule, digest, line])
     return references
 
 
@@ -270,9 +356,32 @@ def run():
     if pr["state"] != "open" or pr["head"]["sha"] != sha or pr["head"]["repo"]["full_name"] != repo:
         return
 
+    notices = set()
+    expanded = os.getenv("ENABLE_EXPANDED_REVIEW") == "true"
+
     @cache
     def changes():
         return github(f"pulls/{number}/files?per_page={MAX_FILES}")[:MAX_FILES]
+
+    def review_files():
+        try:
+            files = list(changes())
+        except Exception:
+            notices.add(CONTEXT)
+            return []
+        total = pr.get("changed_files")
+        if expanded:
+            for page in range(2, MAX_BATCHES + 1):
+                if len(files) < MAX_FILES * (page - 1) or total is not None and len(files) >= total:
+                    break
+                try:
+                    files.extend(github(f"pulls/{number}/files?per_page={MAX_FILES}&page={page}")[:MAX_FILES])
+                except Exception:
+                    notices.add(CONTEXT)
+                    break
+        if (total is not None and len(files) != total) or (total is None and len(files) == MAX_BATCHES * MAX_FILES):
+            notices.add(TRUNCATED)
+        return files
 
     old_body, _, old_section = (previous["body"] if previous else "").partition(RELATED)
     section = ""
@@ -292,21 +401,34 @@ def run():
         base = pr["base"]["sha"]
         if not re.fullmatch("[0-9a-f]{40}", base):
             return
-        snapshot = f"\n\n<!-- pr-history-collector:review:v2 {sha} {base} {doc['rules_hash']} "
+        mode = "expanded" if expanded else "bounded"
+        snapshot = f"\n\n<!-- pr-history-collector:review:v3 {mode} {sha} {base} {doc['rules_hash']} "
         _, found, cached = old_body.partition(snapshot)
         try:
             if found and cached.endswith(" -->"):
-                references = json.loads(cached.removesuffix(" -->"))
+                references, flags = json.loads(cached.removesuffix(" -->"))
+                if not isinstance(flags, list) or any(flag not in (MISSING, TRUNCATED) for flag in flags):
+                    raise ValueError
+                notices.update(flags)
             else:
-                references = review(changes, repo, number, doc)
+                batches = review_batches(review_files(), expanded, notices)
+                extra = {}
+                if expanded and batches:
+                    extra["commits"] = commit_subjects(github, number, pr, notices)
+                references = review(batches, repo, doc, notices, **extra)
             locations = review_links(repo, number, doc, references)
-            stamp = snapshot + json.dumps(references) + " -->"
+            if not notices.intersection({FAILED, CONTEXT}):
+                stamp = snapshot + json.dumps([references, sorted(notices)]) + " -->"
         except Exception:
             # An uncached fallback permits another attempt on the next event.
             locations = []
             warn("AI review failed. Falling back to title matching. Check MCP, model access and budget.")
-    body = checklist(repo, sha, pr["title"], doc, locations) + stamp
-    body += section
+    body = checklist(repo, sha, pr["title"], doc, locations)
+    if notices:
+        notice = " ".join(n for n in NOTICES if n in notices)
+        warn(notice)
+        body += "\n\n" + notice
+    body += stamp + section
     if previous and previous["body"] == body:
         return
     if guidance(repo) != doc:
