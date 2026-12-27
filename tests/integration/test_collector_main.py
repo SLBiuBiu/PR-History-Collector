@@ -609,3 +609,59 @@ def test_backfill_activation_does_not_log_malformed_entry(wired, monkeypatch, ca
     assert "repo_activation_failed repo=example/widgets" in caplog.text
     assert value not in caplog.text
     assert _last_record(wired.s3)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("variable", ["AWS_REGION", "S3_BUCKET"])
+def test_sdk_configuration_failures_hide_raw_values(wired, monkeypatch, caplog, variable):
+    from botocore.exceptions import InvalidRegionError, ParamValidationError
+
+    value = "sensitive example"
+    monkeypatch.setenv(variable, value)
+
+    def invalid_region(name, region_name):
+        raise InvalidRegionError(region_name=region_name)
+
+    def invalid_bucket(Bucket, Key):
+        raise ParamValidationError(report=f"Invalid bucket name {Bucket}")
+
+    if variable == "AWS_REGION":
+        monkeypatch.setattr(sys.modules["boto3"], "client", invalid_region)
+    else:
+        monkeypatch.setattr(wired.s3, "get_object", invalid_bucket)
+
+    with pytest.raises(Exception) as exc:
+        entry.main()
+    assert value not in caplog.text
+    assert value not in "".join(traceback.format_exception(exc.value))
+    assert isinstance(exc.value, ConfigError)
+    assert variable in str(exc.value)
+    assert wired.cw.metrics == ({} if variable == "AWS_REGION" else {"RunFailed": 1.0})
+
+
+def test_sdk_failure_reporting_does_not_log_service_messages(wired, monkeypatch, caplog):
+    from botocore.exceptions import ClientError
+
+    def failed_metric(**kwargs):
+        raise ClientError({"Error": {"Code": "InvalidParameter", "Message": "sensitive example"}}, "PutMetricData")
+
+    monkeypatch.setattr(wired.cw, "put_metric_data", failed_metric)
+    monkeypatch.setenv("KB_ID", "REPLACE_ME")
+    with pytest.raises(ConfigError, match="KB_ID") as exc:
+        entry.main()
+    assert "sensitive example" not in caplog.text
+    assert "sensitive example" not in "".join(traceback.format_exception(exc.value))
+
+
+def test_lock_service_error_is_sanitized_in_run_record_and_traceback(wired, monkeypatch, caplog):
+    from botocore.exceptions import ClientError
+
+    def failed_lock(*args):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": "sensitive example"}}, "PutObject")
+
+    monkeypatch.setattr(entry, "acquire_collector_lock", failed_lock)
+    with pytest.raises(RuntimeError, match="ClientError") as exc:
+        entry.main()
+    assert "sensitive example" not in caplog.text
+    assert "sensitive example" not in "".join(traceback.format_exception(exc.value))
+    assert "sensitive example" not in _last_record(wired.s3)["error"]
+    assert wired.cw.metrics == {"RunFailed": 1.0}

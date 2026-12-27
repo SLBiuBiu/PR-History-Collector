@@ -29,8 +29,20 @@ def _cloudwatch_client(boto3, region: str):
     try:
         return boto3.client("cloudwatch", region_name=region), None
     except Exception as exc:
-        log.error("cloudwatch_client_failed error=%s: %s", type(exc).__name__, exc)
+        log.error("cloudwatch_client_failed error=%s", type(exc).__name__)
         return None, exc
+
+
+def _safe_startup_error(exc: BaseException) -> BaseException:
+    from botocore.exceptions import BotoCoreError, ClientError, InvalidRegionError, ParamValidationError
+
+    if isinstance(exc, InvalidRegionError):
+        return ConfigError("Invalid configuration for AWS_REGION")
+    if isinstance(exc, ParamValidationError):
+        return ConfigError("Invalid AWS request parameters during startup. Check S3_BUCKET and AWS_REGION")
+    if isinstance(exc, (BotoCoreError, ClientError)):
+        return RuntimeError(f"AWS startup failed ({type(exc).__name__})")
+    return exc
 
 
 def _report_startup_failure(cw, namespace: str, exc: BaseException) -> None:
@@ -40,7 +52,7 @@ def _report_startup_failure(cw, namespace: str, exc: BaseException) -> None:
     try:
         metrics.emit_many(cw, namespace, [("RunFailed", 1.0, "Count")])
     except Exception as emit_exc:
-        log.error("metrics_emit_failed error=%s: %s", type(emit_exc).__name__, emit_exc)
+        log.error("metrics_emit_failed error=%s", type(emit_exc).__name__)
 
 
 def _run_cost(guard: SpendGuard, seeded_tokens: int) -> float:
@@ -101,7 +113,10 @@ def main() -> None:
                 if not cfg.repos:
                     raise ConfigError(f"no active repos in {REPOS_CONFIG_KEY}")
         except BaseException as exc:
-            _report_startup_failure(cw, NAMESPACE, exc)
+            safe_error = _safe_startup_error(exc)
+            _report_startup_failure(cw, NAMESPACE, safe_error)
+            if safe_error is not exc:
+                raise safe_error from None
             raise
         storage = Storage(cfg.s3_bucket, s3)
         now = dt.datetime.now(dt.timezone.utc)
@@ -110,10 +125,19 @@ def main() -> None:
         try:
             lock_etag = acquire_collector_lock(s3, cfg.s3_bucket, recorder.run_id, now)
         except BaseException as exc:
+            safe_error = _safe_startup_error(exc)
             recorder.finish(
-                "failed", counts={}, input_tokens=0, output_tokens=0, est_cost_usd=0.0, cost_basis=COST_BASIS, error=exc
+                "failed",
+                counts={},
+                input_tokens=0,
+                output_tokens=0,
+                est_cost_usd=0.0,
+                cost_basis=COST_BASIS,
+                error=safe_error,
             )
-            _report_startup_failure(cw, NAMESPACE, exc)
+            _report_startup_failure(cw, NAMESPACE, safe_error)
+            if safe_error is not exc:
+                raise safe_error from None
             raise
         if lock_etag is None:
             log.warning("collector_locked run_id=%s", recorder.run_id)
