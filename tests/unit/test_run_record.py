@@ -160,8 +160,8 @@ def test_recorder_from_env_rejects_invalid_run_id(s3, monkeypatch, caplog, bad):
         recorder_from_env(s3, "bkt", "collect", [], now).start()
     ((key, _),) = s3.objects.items()
     assert key.startswith("_runs/20261128T100000Z-collect-")
-    assert "RUN_ID" in caplog.text and bad[:40] in caplog.text
-    assert "x" * 41 not in caplog.text
+    assert "RUN_ID ignored" in caplog.text
+    assert bad[:40] not in caplog.text
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])

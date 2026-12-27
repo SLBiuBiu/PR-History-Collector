@@ -141,7 +141,7 @@ def _run_id_from_env(kind: str, now: dt.datetime) -> str:
     if not raw:
         return new_run_id(kind, now)
     if not _RUN_ID_RE.fullmatch(raw):
-        log.warning("RUN_ID ignored: must match [A-Za-z0-9._-]{1,128}, got %r", raw[:40])
+        log.warning("RUN_ID ignored: must match [A-Za-z0-9._-]{1,128}")
         return new_run_id(kind, now)
     return raw
 
