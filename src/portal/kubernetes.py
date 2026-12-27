@@ -9,7 +9,7 @@ import httpx
 
 from collector.repo_config import parse_repo
 from .jobs import COMMANDS, worker_command
-from .settings import FIELDS, SECRETS
+from .settings import FIELDS, SECRETS, collector_flags
 from .state import now
 
 
@@ -40,7 +40,7 @@ def worker_env(action, repo, env, secret, keys):
         raise ValueError("Invalid storage")
     credentials = set()
     if action in {"collect", "backfill"}:
-        values.update(FULL_BACKFILL=str(action == "backfill").lower(), COLLECTOR_STRICT_EXIT="1")
+        values.update(collector_flags(action))
         names.update(
             {
                 "GITHUB_APP_ID",

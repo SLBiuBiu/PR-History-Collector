@@ -481,7 +481,22 @@ def test_run_record_excludes_seeded_backlog_tokens(wired, monkeypatch):
     assert LOCK_KEY not in wired.s3.objects
 
 
+def test_portal_backfill_skips_legacy_registry(wired, monkeypatch, mocker):
+    monkeypatch.setenv("STORAGE_PROVIDER", "s3")
+    monkeypatch.setenv("INGESTION_PROVIDER", "bedrock")
+    monkeypatch.setenv("COLLECTOR_PORTAL_JOB", "1")
+    monkeypatch.setenv("FULL_BACKFILL", "true")
+    monkeypatch.setenv("REPOS", "acme/new")
+    activate = mocker.patch.object(entry, "set_repo_state")
+    _run_patch(monkeypatch, CapturingRun(result={"run_failed": False, "halted": False}))
+    entry.main()
+    activate.assert_not_called()
+    assert _last_record(wired.s3)["kind"] == "backfill"
+    assert LOCK_KEY not in wired.s3.objects
+
+
 def test_successful_backfill_activates_repo(wired, monkeypatch):
+    monkeypatch.setenv("COLLECTOR_STRICT_EXIT", "1")
     monkeypatch.setenv("FULL_BACKFILL", "true")
     monkeypatch.setenv("REPOS", "acme/new")
     _seed_repos(wired.s3, ("acme", "new", "pending_backfill"), ("acme", "other", "pending_backfill"))

@@ -109,6 +109,8 @@ def test_scope_and_validation(cluster, monkeypatch):
     runner = KubernetesRunner()
     env = dict(GITHUB_PRIVATE_KEY_PEM="sensitive", PORTAL_AUTH="sensitive", STORAGE_PROVIDER="s3", S3_BUCKET="history")
     job = runner.job("demo", "backfill", "org/name", env)
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert {"name": "COLLECTOR_PORTAL_JOB", "value": "1"} in container["env"]
     assert "sensitive" not in json.dumps(job)
     assert "GITHUB_PRIVATE_KEY_PEM" in json.dumps(job)
     for action, repo in [("exec", "org/name"), ("mine", "../x")]:

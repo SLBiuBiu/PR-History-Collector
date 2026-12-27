@@ -131,6 +131,10 @@ def settings(db):
     )
 
 
+def collector_flags(action):
+    return dict(FULL_BACKFILL=str(action == "backfill").lower(), COLLECTOR_STRICT_EXIT="1", COLLECTOR_PORTAL_JOB="1")
+
+
 def environment(action, repo, config):
     names = {
         "HOME",
@@ -166,4 +170,6 @@ def environment(action, repo, config):
     env.update({k: v for k, v in config["values"].items() if v})
     if os.getenv("PORTAL_RUNNER") != "kubernetes":
         env.update({key: secret(key) for key in credentials})
-    return dict(env, REPOS=repo, FULL_BACKFILL=str(action == "backfill").lower(), COLLECTOR_STRICT_EXIT="1")
+    if action in ("collect", "backfill"):
+        env.update(collector_flags(action))
+    return dict(env, REPOS=repo)

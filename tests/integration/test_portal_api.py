@@ -212,6 +212,7 @@ def test_managed_outcome_and_restart_lock(state, monkeypatch, mocker, code, reas
         assert row["status"] == "failed" and reason in row["message"]
         assert run.call_args.kwargs["pass_fds"]
         assert run.call_args.kwargs["env"]["COLLECTOR_STRICT_EXIT"] == "1"
+        assert run.call_args.kwargs["env"]["COLLECTOR_PORTAL_JOB"] == "1"
 
 
 def test_worker_arms_own_timeout_before_running_cli(monkeypatch, mocker):

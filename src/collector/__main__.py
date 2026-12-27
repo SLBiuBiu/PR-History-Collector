@@ -227,7 +227,8 @@ def _managed(cfg: Config | None) -> None:
                 est_cost_usd=_run_cost(guard, seeded_tokens),
                 cost_basis=COST_BASIS,
             )
-            if cfg.full_backfill and status == "succeeded":
+            # The portal owns its repo list in SQLite. Only legacy backfills activate S3 entries.
+            if cfg.full_backfill and status == "succeeded" and os.getenv("COLLECTOR_PORTAL_JOB") != "1":
                 for full_name in cfg.repos:
                     org, repo = full_name.split("/", 1)
                     try:
