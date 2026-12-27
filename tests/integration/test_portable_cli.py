@@ -1,6 +1,9 @@
 import json
 from contextlib import closing
 import signal
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import ANY, Mock
 
 import boto3
@@ -8,7 +11,7 @@ import httpx
 import pytest
 
 from collector import __main__ as cli
-from collector.config import Config, ConfigError
+from collector.config import Config
 from test_collector import _node, _page
 
 API = "https://api.github.com"
@@ -113,7 +116,7 @@ def test_s3_collection_only(portable, github, monkeypatch, s3, endpoint):
         ],
     ],
 )
-def test_invalid_before_clients(portable, monkeypatch, settings, caplog):
+def test_invalid_before_clients(portable, monkeypatch, settings, caplog, capsys):
     http = Mock()
     monkeypatch.setattr(httpx, "Client", http)
     for key, value in settings.items():
@@ -121,11 +124,30 @@ def test_invalid_before_clients(portable, monkeypatch, settings, caplog):
             monkeypatch.delenv(key)
         else:
             monkeypatch.setenv(key, value)
-    with pytest.raises(ConfigError) as exc:
+    with pytest.raises(SystemExit) as exc:
         cli.main()
-    assert "sensitive" not in str(exc.value) + caplog.text
+    assert exc.value.code != 0
+    output = capsys.readouterr()
+    assert "sensitive" not in output.out + output.err + caplog.text
+    summary = json.loads(output.out)
+    assert summary["run_failed"] is True
+    assert summary["error"].startswith("Invalid configuration for ")
     portable.assert_not_called()
     http.assert_not_called()
+
+
+def test_module_missing_configuration(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-m", "collector"],
+        cwd=tmp_path,
+        env={"PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {"run_failed": True, "error": "Invalid configuration for REPOS"}
 
 
 def test_explicit_managed(base_env, monkeypatch):

@@ -137,7 +137,11 @@ def _portable(cfg: Config) -> None:
 def main() -> None:
     signal.signal(signal.SIGTERM, _stop_on_sigterm)
     # Established AWS deployments report even configuration failures to CloudWatch.
-    cfg = None if legacy_managed_env() else _read_config()
+    try:
+        cfg = None if legacy_managed_env() else _read_config()
+    except ConfigError as exc:
+        print(json.dumps({"run_failed": True, "error": str(exc)}))
+        raise SystemExit(1) from None
     if cfg is not None and cfg.ingestion_provider == "none":
         logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format=LOG_FORMAT)
         return _portable(cfg)
