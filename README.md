@@ -1,9 +1,8 @@
 # PR History Collector
 
-The `pr-collector` command collects GitHub pull request history, writes records
-and knowledge base documents to Amazon S3, and starts Amazon Bedrock ingestion.
-This baseline uses one collector lock across repositories. Live collection
-requires AWS services and a GitHub App installation.
+Collect merged GitHub pull requests with `pr-collector`. By default it writes
+JSON and Markdown to a private local directory. Only a GitHub App installation
+is required. S3 storage and Amazon Bedrock ingestion are optional.
 
 **Publication is blocked** pending [redistribution and attribution review](docs/development/attribution.md).
 
@@ -33,22 +32,80 @@ python3 -m zipfile -l dist/pr_collector-0.1.0-py3-none-any.whl
 uv run --isolated --no-project --with dist/pr_collector-0.1.0-py3-none-any.whl python -I -c 'from collector.__main__ import main; assert callable(main)'
 ```
 
-## Runtime configuration
+## Collect locally
 
-Supply AWS credentials through the AWS SDK credential chain and inject the
-GitHub App key securely at runtime. Keep private keys out of the checkout.
+Install the GitHub App on the selected repositories. Give it read access to
+metadata, pull requests, contents, issues, checks and commit statuses for the
+queries and diffs. Use a trusted POSIX filesystem with file locking and atomic
+rename. The collector creates `./data` with mode `0700`. Existing storage
+directories must belong to the current user and deny group and other access.
+Use a private parent directory and avoid symlinks.
 
-| Environment variable | Purpose |
-| --- | --- |
-| `GITHUB_APP_ID` | GitHub App identifier |
-| `GITHUB_INSTALLATION_ID` | Numeric installation identifier for the repositories |
-| `GITHUB_PRIVATE_KEY_PEM` | PEM contents of the App private key |
-| `REPOS` | Comma-separated repositories such as `example/widgets`. Omit to read `_config/repos.json` from S3. |
-| `S3_BUCKET` | Bucket for records, documents and collector state |
-| `KB_ID` | Bedrock knowledge base identifier |
-| `KB_DATA_SOURCE_ID` | Bedrock data source identifier |
-| `SPEND_LIMIT_USD` | Positive threshold for estimated embedding costs. Defaults to 250 USD and cannot cap the AWS bill. |
-| `AWS_REGION` | AWS region, defaulting to `us-east-1` |
+After syncing dependencies, export the settings shown in [.env.example](.env.example).
+The CLI reads the environment directly and does not load `.env` files.
+Keep the key outside the checkout. For example, with the App and installation
+IDs already exported as `GITHUB_APP_ID` and `GITHUB_INSTALLATION_ID`, run
+
+```sh
+export GITHUB_PRIVATE_KEY_PEM="$(cat "$HOME/.config/pr-collector/app.pem")"
+export REPOS=example/widgets,example/tools
+uv run --offline --frozen pr-collector
+```
+
+`uv run --offline --frozen python -m collector` is equivalent. The offline flag
+applies to uv. The collector still contacts GitHub. Use `SINCE_MONTHS` to change
+the default 36-month window (30 days per month). Set `FULL_BACKFILL=true` to
+include older merged PRs.
+
+## Storage and ingestion
+
+| STORAGE_PROVIDER | INGESTION_PROVIDER | Settings |
+| --- | --- | --- |
+| `filesystem` (default) | `none` (default) | Optional `DATA_DIR`, default `./data` |
+| `s3` | `none` | Dedicated `S3_BUCKET` and optional `S3_ENDPOINT_URL` |
+| `s3` | `bedrock` | AWS `S3_BUCKET`, `KB_ID` and `KB_DATA_SOURCE_ID` |
+
+Unset unused settings, including `DATA_DIR` for S3 and both KB IDs for
+collection alone. **Legacy deployments can incur ingestion charges.** Supplying
+the bucket and both KB IDs without selectors, data directory or custom endpoint
+retains managed AWS ingestion. Only managed jobs can omit `REPOS` to load active
+repositories from `_config/repos.json`.
+
+For S3, use the SDK credential chain and `AWS_REGION` (default `us-east-1`).
+Grant object reads and writes, bucket listing to distinguish missing keys,
+and delete access for lock objects. Compatible stores must support conditional
+writes and deletes with ETags. Use only a trusted HTTPS origin for a custom
+endpoint, with HTTP allowed on localhost, 127.0.0.1 or [::1] for development.
+Use dedicated credentials. **Keep collection-only buckets separate from Bedrock
+data sources.** Their writes bypass embedding cost tracking.
+
+Managed jobs also need CloudWatch metric publishing and Bedrock ingestion
+permissions. They retain a global collector lock and shared spend guard.
+`SPEND_LIMIT_USD` defaults to 250 and applies only to estimated embedding cost.
+It cannot cap the AWS bill.
+
+## Output and recovery
+
+Both stores use the same keys. For pull request 7 merged in 2026, expect
+
+```text
+prs/org=example/repo=widgets/year=2026/7.json
+kb/org=example/repo=widgets/year=2026/7.md
+kb/org=example/repo=widgets/year=2026/7.md.metadata.json
+_checkpoints/example/widgets.json
+_checkpoints/_collector/example/widgets.lock
+_runs/<run-id>.json
+```
+
+Collection-only runs process repositories sequentially, print a JSON summary
+to stdout and exit nonzero on failure or a busy repository. Rerun with the
+same store to retry. A checkpoint tracks the page cursor and update watermark.
+Repeated PRs replace the same keys. Individual writes can succeed before an
+interruption, so a partial set of objects or a stale running status can remain.
+Local lock files persist after release. S3 locks can remain for 25 hours after
+a crash. Avoid overlapping long jobs beyond that lease. Large diffs may use
+partial file patches or be marked unavailable. Nested GitHub lists such as
+reviews and comments have query limits.
 
 ## Handling repository content
 

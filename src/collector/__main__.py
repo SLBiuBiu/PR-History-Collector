@@ -8,7 +8,7 @@ import sys
 from contextlib import ExitStack
 
 from . import metrics
-from .config import DEFAULT_AWS_REGION, Config, ConfigError
+from .config import DEFAULT_AWS_REGION, Config, ConfigError, legacy_managed_env
 from .repo_config import REPOS_CONFIG_KEY, load_repo_config, set_repo_state
 from .run_lock import acquire_collector_lock, release_collector_lock
 from .run_record import recorder_from_env
@@ -46,7 +46,10 @@ def _safe_startup_error(exc: BaseException) -> BaseException:
 
 
 def _report_startup_failure(cw, namespace: str, exc: BaseException) -> None:
-    log.error("startup_failed error=%s: %s", type(exc).__name__, exc)
+    detail = str(exc) if isinstance(exc, ConfigError) else ""
+    if isinstance(exc, KeyError) and exc.args == ("GITHUB_PRIVATE_KEY_PEM",):
+        detail = "GITHUB_PRIVATE_KEY_PEM"
+    log.error("startup_failed error=%s %s", type(exc).__name__, detail)
     if cw is None:
         return
     try:
@@ -67,6 +70,14 @@ def _read_config() -> Config:
         variable = str(exc).partition(" ")[0].removesuffix(":")
         if variable in {
             "REPOS",
+            "STORAGE_PROVIDER",
+            "INGESTION_PROVIDER",
+            "S3_BUCKET",
+            "S3_ENDPOINT_URL",
+            "DATA_DIR",
+            "FULL_BACKFILL",
+            "GITHUB_APP_ID",
+            "GITHUB_PRIVATE_KEY_PEM",
             "SPEND_LIMIT_USD",
             "SINCE_MONTHS",
             "GITHUB_INSTALLATION_ID",
@@ -77,28 +88,73 @@ def _read_config() -> Config:
         raise ConfigError("Invalid collector configuration") from None
 
 
+def _github_client(cfg: Config, http):
+    from .github_auth import TokenProvider
+    from .github_client import GitHubClient
+
+    tp = TokenProvider(cfg.github_app_id, cfg.github_installation_id, cfg.github_private_key_pem, http)
+    return GitHubClient(tp, http)
+
+
+def _portable_store(cfg: Config):
+    if cfg.storage_provider == "filesystem":
+        from providers.storage.filesystem import FileStore
+
+        return FileStore(cfg.data_dir)
+
+    import boto3
+    from providers.storage.s3 import S3Store
+
+    client = boto3.client("s3", region_name=cfg.aws_region, endpoint_url=cfg.s3_endpoint_url)
+    return S3Store(cfg.s3_bucket, client)
+
+
+def _portable(cfg: Config) -> None:
+    import httpx
+    from providers.jobs.local import LocalWorker
+
+    try:
+        worker = LocalWorker(_portable_store(cfg))
+        with httpx.Client(timeout=30) as http:
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            summary = worker.run(cfg, _github_client(cfg, http), now_iso)
+    except Exception as exc:
+        log.error("collection_failed error=%s", type(exc).__name__)
+        summary = {"run_failed": True}
+    print(json.dumps(summary))
+    if summary["run_failed"]:
+        sys.exit(1)
+
+
 def main() -> None:
+    signal.signal(signal.SIGTERM, _stop_on_sigterm)
+    # Established AWS deployments report even configuration failures to CloudWatch.
+    cfg = None if legacy_managed_env() else _read_config()
+    if cfg is not None and cfg.ingestion_provider == "none":
+        logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format=LOG_FORMAT)
+        return _portable(cfg)
+    _managed(cfg)
+
+
+def _managed(cfg: Config | None) -> None:
     import boto3
     import httpx
 
     from .collector import NAMESPACE, run
-    from .github_auth import TokenProvider
-    from .github_client import GitHubClient
     from .redact import redact
     from .storage import Storage
 
     logging.basicConfig(stream=sys.stdout, level=logging.INFO, format=LOG_FORMAT)
-    signal.signal(signal.SIGTERM, _stop_on_sigterm)
     cw, cw_error = _cloudwatch_client(boto3, os.environ.get("AWS_REGION", DEFAULT_AWS_REGION))
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     with ExitStack() as stack:
         try:
-            cfg = _read_config()
+            if cfg is None:
+                cfg = _read_config()
             if cw_error is not None:
                 raise cw_error
             http = stack.enter_context(httpx.Client(timeout=30))
-            tp = TokenProvider(cfg.github_app_id, cfg.github_installation_id, cfg.github_private_key_pem, http)
-            gh = GitHubClient(tp, http)
+            gh = _github_client(cfg, http)
             s3 = boto3.client("s3", region_name=cfg.aws_region)
             agent = boto3.client("bedrock-agent", region_name=cfg.aws_region)
             spend_state = SpendState(s3, cfg.s3_bucket)

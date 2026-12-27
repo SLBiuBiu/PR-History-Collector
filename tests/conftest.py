@@ -20,6 +20,10 @@ def isolate_cloud(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
     for name in (
         "AWS_REGION",
+        "STORAGE_PROVIDER",
+        "DATA_DIR",
+        "INGESTION_PROVIDER",
+        "S3_ENDPOINT_URL",
         "SINCE_MONTHS",
         "AWS_PROFILE",
         "AWS_SESSION_TOKEN",
