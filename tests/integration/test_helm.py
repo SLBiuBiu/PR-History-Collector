@@ -217,3 +217,36 @@ def test_workspace_portal():
     by_name = {item["name"]: item for item in env}
     assert all(by_name[key]["value"] == value for key, value in settings.items())
     assert by_name["OIDC_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"]["name"] == "login"
+
+
+def test_private_alb_and_secret_store():
+    defaults = render()
+    assert not any(k.endswith(("Ingress", "SecretStore", "ExternalSecret")) for k in defaults)
+    route = dict(
+        host="history.example.org",
+        ingressClass="alb",
+        albGroup="history",
+        certificateArn="arn:aws:acm:us-east-1:123456789012:certificate/example",
+    )
+    docs = render(
+        portal=dict(origin="https://history.example.org"),
+        endpoints=dict(portal=route),
+        awsSecretStore=dict(
+            serviceAccount="archive-sync", region="us-east-1", roleArn="arn:aws:iam::123456789012:role/sync"
+        ),
+        externalSecrets=dict(worker=dict(store="archive-sync", keys={"GITHUB_PRIVATE_KEY_PEM": "archive/key"})),
+        existingSecret="archive-worker",
+        secretKeys=["GITHUB_PRIVATE_KEY_PEM"],
+    )
+    ingress = docs["demo-portalIngress"]
+    assert "tls" not in ingress["spec"]
+    annotations = ingress["metadata"]["annotations"]
+    assert annotations["alb.ingress.kubernetes.io/certificate-arn"] == route["certificateArn"]
+    assert annotations["alb.ingress.kubernetes.io/scheme"] == "internal"
+    assert annotations["alb.ingress.kubernetes.io/listen-ports"] == '[{"HTTPS":443}]'
+    aws = docs["archive-syncSecretStore"]["spec"]["provider"]["aws"]
+    assert aws["auth"]["jwt"]["serviceAccountRef"]["name"] == "archive-sync"
+    assert docs["archive-syncServiceAccount"]["metadata"]["annotations"]["eks.amazonaws.com/role-arn"].endswith("/sync")
+    assert docs["archive-workerExternalSecret"]["spec"]["secretStoreRef"]["name"] == "archive-sync"
+    with pytest.raises(AssertionError):
+        render(portal=dict(origin="https://history.example.org"), endpoints=dict(portal={**route, "tlsSecret": "tls"}))

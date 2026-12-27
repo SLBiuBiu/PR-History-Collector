@@ -1,0 +1,26 @@
+services:
+  portal:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    expose: ["8080"]
+    volumes:
+      - state:/state
+      - history:/history
+    environment:
+      PORTAL_HOST: 0.0.0.0
+      PORTAL_PORT: "8080"
+      PORTAL_ORIGIN: https://${PORTAL_DOMAIN:?Set the private HTTPS hostname}
+      PORTAL_STATE_DIR: /state/private
+      STORAGE_PROVIDER: filesystem
+      DATA_DIR: /history/private
+      GITHUB_PRIVATE_KEY_PEM: ${GITHUB_PRIVATE_KEY_PEM:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  state:
+  history:

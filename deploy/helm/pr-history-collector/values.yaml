@@ -41,3 +41,4 @@ cronJobs: {}
 endpoints: {}
 externalSecrets: {}
 jobPolicy: false
+awsSecretStore: {}

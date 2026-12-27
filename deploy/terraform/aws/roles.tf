@@ -92,7 +92,7 @@ resource "aws_iam_role_policy" "workload" {
 }
 
 output "helm_values" {
-  value = yamlencode({
+  value = yamlencode(merge({
     storage = { provider = "s3", bucket = aws_s3_bucket.history.bucket, region = var.region }
     serviceAccounts = { for name, role in aws_iam_role.workload : name => {
       annotations = { "eks.amazonaws.com/role-arn" = role.arn }
@@ -104,5 +104,19 @@ output "helm_values" {
       KB_ID              = aws_bedrockagent_knowledge_base.history[0].id
       KB_DATA_SOURCE_ID  = aws_bedrockagent_data_source.history[0].data_source_id
     } : {}, var.operations_email == null ? {} : { MINER_METRICS = "true" })
-  })
+    },
+    length(local.endpoint_values) == 0 ? {} : { endpoints = local.endpoint_values },
+    { for role in ["portal", "mcp"] : role => merge(
+      role == "portal" && var.portal_endpoint != null ? { origin = "https://${var.portal_endpoint.host}" } : {},
+      contains(keys(local.sync_values), role) ? { existingSecret = "${var.release}-${role}" } : {}
+    ) if(role == "portal" && var.portal_endpoint != null) || contains(keys(local.sync_values), role) },
+    { for role in aws_iam_role.sync : "awsSecretStore" => {
+      region         = var.region
+      serviceAccount = var.credential_sync.service_account
+      roleArn        = role.arn
+    } },
+    { for role in aws_iam_role.sync : "externalSecrets" => local.sync_values },
+    length(local.credentials.worker) > 0 ? { existingSecret = "${var.release}-worker" } : {},
+    { for role in ["worker"] : "secretKeys" => sort(tolist(local.credentials.worker)) if length(local.credentials.worker) > 0 }
+  ))
 }

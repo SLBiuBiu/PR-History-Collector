@@ -107,3 +107,19 @@ Wait for active jobs to finish, then run `docker compose --profile '*' down`
 to stop the stack while retaining its volumes. Back up all volumes while
 stopped. Use the same project name and profiles to start again. Adding
 `--volumes` to the shutdown command permanently deletes this project's data.
+
+## Coolify
+
+Use the [Coolify Compose template](coolify.yml) for a single portal with local subprocess jobs and filesystem history. SQLite lives in the state volume. This template has no database service, MCP server or published host ports.
+
+1. Create a Git-backed application with the Docker Compose build pack. Select a reviewed revision, keep the repository root as base directory and set the Compose file location to `/deploy/docker/coolify.yml`. Preserve the Compose file's relative build context so `../..` resolves to the checkout root. Disable preview deployments and overlapping rollouts for this stateful service.
+2. Point private DNS at the Coolify proxy. Set the runtime variable `PORTAL_DOMAIN` to the hostname alone, for example `history.example.org`. Assign the portal domain `https://history.example.org:8080` in Coolify to route HTTPS to container port 8080. The browser origin is `https://history.example.org`. Enforce HTTPS, install a trusted certificate, restrict access to your private network and rate-limit login. Keep the container network private too.
+3. Deploy one replica. Check `/healthz` through the HTTPS origin. In a private container terminal run `cat /state/private/bootstrap.secret`. Use the one-time value at the same origin to create the first administrator. Avoid deployment logs and shared terminals. Confirm the file disappears and login survives a restart.
+4. For collection, supply the full multiline PEM as a protected runtime variable `GITHUB_PRIVATE_KEY_PEM`, preserving newlines. Restrict access to container inspection and rendered configuration. Redeploy and enter the App and installation IDs under **Providers**. Follow [First collection](../../docs/getting-started.md) for repository permissions and a trial run.
+5. Keep both named volumes across deployments. Empty Docker volumes inherit mode 0700 private directories owned by UID/GID 10001. Drain jobs and stop the service before backing up or restoring both volumes together. Verify ownership and data on restore. Keep the volumes when removing the app until retention and deletion have been reviewed.
+
+Check the template locally without secrets or a running Docker daemon.
+
+```sh
+PORTAL_DOMAIN=history.example.org docker compose -f deploy/docker/coolify.yml config --quiet
+```

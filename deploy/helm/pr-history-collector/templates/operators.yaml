@@ -2,17 +2,30 @@
 {{- if not (or (eq $role "portal") (and (eq $role "mcp") $.Values.mcp.enabled)) }}{{ fail "Choose an enabled service" }}{{ end }}
 {{- $host := required "Set an endpoint host" $route.host }}
 {{- if and (eq $role "portal") (ne $.Values.portal.origin (printf "https://%s" $host)) }}{{ fail "Match portal.origin to the HTTPS endpoint" }}{{ end }}
+{{- $annotations := default dict $route.annotations }}
+{{- if $route.certificateArn }}
+{{- if or $route.tlsSecret (ne $role "portal") (ne $route.ingressClass "alb") $annotations }}{{ fail "ACM requires a dedicated portal ALB configuration" }}{{ end }}
+{{- $annotations = dict
+  "alb.ingress.kubernetes.io/group.name" (required "Set existing private ALB group" $route.albGroup)
+  "alb.ingress.kubernetes.io/scheme" "internal"
+  "alb.ingress.kubernetes.io/target-type" "ip"
+  "alb.ingress.kubernetes.io/healthcheck-path" "/healthz"
+  "alb.ingress.kubernetes.io/listen-ports" "[{\"HTTPS\":443}]"
+  "alb.ingress.kubernetes.io/certificate-arn" $route.certificateArn }}
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: {{ $.Release.Name }}-{{ $role }}
-  annotations: {{ default dict $route.annotations | toJson }}
+  annotations: {{ $annotations | toJson }}
 spec:
   ingressClassName: {{ required "Select a private ingress class" $route.ingressClass | quote }}
+  {{- if not $route.certificateArn }}
   tls:
     - hosts: [{{ $host | quote }}]
       secretName: {{ required "Provide the TLS secret name" $route.tlsSecret | quote }}
+  {{- end }}
   rules:
     - host: {{ $host | quote }}
       http:
@@ -42,4 +55,29 @@ spec:
     - secretKey: {{ $key | quote }}
       remoteRef: {key: {{ $remote | quote }}}
     {{- end }}
+{{- end }}
+{{- with .Values.awsSecretStore }}
+{{- $name := required "Set dedicated sync service account" .serviceAccount }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name | quote }}
+  annotations:
+    eks.amazonaws.com/role-arn: {{ required "Set sync role ARN" .roleArn | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: {{ $name | quote }}
+spec:
+  provider:
+    aws:
+      service: SecretsManager
+      region: {{ required "Set secret region" .region | quote }}
+      auth:
+        jwt:
+          serviceAccountRef:
+            name: {{ $name | quote }}
 {{- end }}

@@ -5,7 +5,9 @@ Resume interrupted collections or update the archive as new PRs merge.
 A GitHub App and local disk are enough to collect history.
 
 Optional tools search similar changes, propose review rules backed by earlier PRs
-and post a nonblocking checklist from rules you approve.
+and post a nonblocking checklist from rules you approve. MCP can search
+across up to 20 authorized repositories. Opt-in expanded AI review covers
+up to 40 changed files within patch and request limits.
 
 Licensed under [Apache 2.0](LICENSE). See [validation results and limitations](docs/development/validation.md).
 
@@ -34,6 +36,20 @@ GitHub App key, add a repository and check the saved records, or use the
 When jobs finish, run `docker compose --profile '*' down` to stop services
 and keep the volumes. Treat history, backups and search results as sensitive.
 Redaction can miss secrets.
+
+## Deploy and operate
+
+For a private hosted portal, use the [Coolify template](deploy/docker/README.md#coolify)
+or [Helm chart](deploy/helm/pr-history-collector/README.md). The optional
+[AWS stack](deploy/terraform/aws/README.md) supports private portal DNS,
+ACM validation and credential synchronization on existing infrastructure.
+Operators supply the cluster, zones, internal load balancer, controllers and
+secret values for these integrations.
+
+The console includes an operator handbook, [Workspace sign-in](docs/development/portal-api.md#google-workspace-login),
+run reports and cost estimates. Enable the [shared registry](docs/development/portal-api.md#sharing-active-repositories)
+to let MCP and schedules follow active repositories. Review the
+[migration guide](docs/migration.md) before importing legacy rules.
 
 ## Guides
 

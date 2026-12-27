@@ -11,3 +11,19 @@ release     = "demo"
 
 # Optional monthly AWS account alerts, independent of managed indexing.
 # budget = { usd = 50, email = "billing@example.invalid" }
+
+# Independent opt-ins. Use an existing internal AWS Load Balancer Controller group.
+# portal_endpoint = {
+#   host               = "history.example.org"
+#   private_zone_name  = "example.org"
+#   validation_zone_id = "ZREPLACEPUBLIC"
+#   alb_name           = "internal-history"
+#   alb_group          = "history"
+# }
+# Credential names only. Populate each value outside Terraform.
+# credential_sync = {
+#   service_account = "demo-sync"
+#   worker          = ["GITHUB_PRIVATE_KEY_PEM"]
+#   portal          = ["OIDC_CLIENT_SECRET"]
+#   mcp             = ["MCP_BEARER_TOKEN"]
+# }

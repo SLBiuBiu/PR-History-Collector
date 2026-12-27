@@ -45,3 +45,18 @@ def test_image_build_inputs():
     assert "README.md" in dockerfile
     assert "uv sync --frozen" in dockerfile
     assert "USER 10001:10001" in dockerfile
+
+
+def test_coolify_private_portal():
+    config = yaml.safe_load((ROOT / "deploy/docker/coolify.yml").read_text())
+    assert set(config["services"]) == {"portal"}
+    portal = config["services"]["portal"]
+    assert portal["build"]["context"] == "../.."
+    assert "ports" not in portal and portal["expose"] == ["8080"]
+    assert set(config["volumes"]) == {"state", "history"}
+    assert set(portal["volumes"]) == {"state:/state", "history:/history"}
+    env = portal["environment"]
+    assert env["PORTAL_ORIGIN"].startswith("https://${PORTAL_DOMAIN:?")
+    assert env["PORTAL_STATE_DIR"] == "/state/private" and env["DATA_DIR"] == "/history/private"
+    assert "PORTAL_BOOTSTRAP_SECRET" not in env
+    assert "/healthz" in str(portal["healthcheck"]["test"])
