@@ -1,0 +1,89 @@
+# Private portal API
+
+Run `uv run --frozen --extra portal portal-api` from the repository root.
+`portal-web` starts the same service. Include `--extra pgvector` for Postgres
+jobs. The service reads the process environment at startup. Use one process
+per state directory. Defaults are `PORTAL_HOST=127.0.0.1`, `PORTAL_PORT=8080`
+and `PORTAL_STATE_DIR=.portal`. Keep the state directory private, owned by
+the service user and mode 0700. Back up its SQLite file `portal.db` while
+the service is stopped. Store collected data separately.
+
+## First login
+
+Read `.portal/bootstrap.secret` locally. The generated file is mode 0600.
+Alternatively supply a random `PORTAL_BOOTSTRAP_SECRET` of 16–512 characters.
+Send it once to create the local administrator. Choose a username of 1–64
+ASCII letters, digits, dots, hyphens or underscores and a 12–256 character
+password. Bootstrap closes after success and removes the generated file.
+Passwords use salted scrypt. Sessions expire after eight hours.
+
+Use HTTP only on loopback. For remote access use a private TLS reverse proxy
+with request size and sign-in rate limits. Set `PORTAL_ORIGIN` to its exact
+HTTPS origin to enable Secure cookies. Cookies are HttpOnly and SameSite=Lax.
+Keep request bodies and callback query strings out of proxy logs.
+
+To enable OIDC alongside local login, configure `OIDC_ISSUER` (HTTPS),
+`OIDC_CLIENT_ID`, `PORTAL_ORIGIN` and optionally `OIDC_CLIENT_SECRET` for
+client_secret_post. Register the origin plus `/auth/callback` as the redirect
+URI. The issuer must support discovery, authorization code with S256 PKCE,
+and signed RS256 ID tokens with a key ID. Supply comma-separated exact
+subject IDs without spaces in `OIDC_ADMIN_SUBJECTS` and `OIDC_READER_SUBJECTS`.
+Unknown subjects are denied. Admin wins on overlap. Use `PORTAL_AUTH=oidc`
+to disable local login and setup. The default is `local`.
+
+## HTTP contract
+
+Use JSON and the same origin throughout. Send the session cookie and
+`X-CSRF-Token` from the session's `csrf` field on authenticated writes.
+Both roles can read configured repositories. Only admins can change
+configuration, run jobs and approve rules. Errors return `{"detail":"…"}`.
+Expect 401 for missing authentication, 403 for denied access, 404 for
+unconfigured repositories, 409 for conflicts, 422 for invalid inputs
+and 503 for storage failures.
+
+| Request | Body and result |
+| --- | --- |
+| GET /healthz | Public, returns `{"ok":true}` |
+| GET /api/session | Public, returns `{username, role, csrf, bootstrap, oidc, local}`. First three fields are null when signed out. The rest are booleans. Roles are `admin` and `reader`. |
+| POST /api/bootstrap | `{username,password,secret}` returns the new session |
+| POST /api/login | `{username,password}` returns the new session |
+| POST /api/logout | No body. Invalidates the session and returns signed-out state |
+| GET /auth/login | Redirects to the issuer. GET /auth/callback with code and state redirects to / on success |
+| GET /api/repos | Array of `{repo:"owner/name",mine:false,selected:true}` |
+| POST /api/repos | Upserts and returns one repository. The example above shows flag defaults. Selecting one clears previous selection |
+| DELETE /api/repos/{owner}/{name} | Returns `{repo}`. Removes portal access. Stored history and in-flight jobs remain |
+| GET /api/settings | `{values,choices,secrets,missing,storage,ingestion}`. Values are strings, choices map selectors to allowed strings, secrets map names to presence booleans, missing maps each action to an array of field names |
+| PUT /api/settings | Partial flat object of string values. Returns updated settings |
+| GET /api/runs | Latest 100 configured-repository runs, newest first |
+| POST /api/runs | `{repo,action}` returns HTTP 202 and the initial run |
+| GET /api/costs | `{estimated_usd}` sums available managed embedding estimates from stored runs wholly within configured repositories. Null when unavailable. Excludes model calls and other charges |
+| GET /api/repos/{owner}/{name}/rules | Empty object or `{repo,generated_at,rules_hash,approved,rules}`. Rules contain id, rule, category, confidence, support and evidence_prs. Render model text as plain text |
+| POST /api/repos/{owner}/{name}/rules/approve | `{rules_hash}` requires the exact reviewed hash and returns `{"approved":true}` |
+
+A run has `{id,repo,action,status,message,started,finished}`. IDs are integers.
+Times are Unix seconds with null finish while running. Status is `running`,
+`succeeded` or `failed`. The local service runs one job at a time with a
+one-hour timeout, discards subprocess output and marks interrupted jobs
+failed on startup. Inspect repository locks and checkpoints before retrying.
+Actions are `collect`, `backfill`, `mine`, `retry-mine`, `init`, `index`
+and `retry-index`. Mining requires the repository's mine flag. Initialization
+sets up the shared pgvector schema. For Bedrock use the CLI for whole-source
+index reconciliation. The injectable runner in `create_app(runner)` takes
+`(action, repo, env)` and returns a success boolean.
+
+## Provider settings
+
+Editable fields follow [.env.example](../../.env.example). Only the keys in
+`values` can be saved. They include GitHub App and installation IDs, history
+window, AI and embedding provider selectors, model names, budgets, rates,
+embedding dimensions and vector provider. Saved fields override environment
+defaults immediately for future jobs. The portal maintains its own repository
+list independently of CLI `REPOS`.
+
+Operators control storage, ingestion, bucket, model endpoints, data paths
+and AWS configuration through the environment. Restart to apply environment
+changes. For `GITHUB_PRIVATE_KEY_PEM`, `OPENAI_API_KEY`, `PGVECTOR_DSN`,
+`PORTAL_BOOTSTRAP_SECRET` and `OIDC_CLIENT_SECRET`, use the named variable
+or append `_FILE` to name a mounted file. Fixed file references take precedence.
+Rotated provider files are read on the next job. Only submit nonsecret values
+in editable fields. Checks report missing fields without contacting providers.

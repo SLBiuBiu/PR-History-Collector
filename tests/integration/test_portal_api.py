@@ -1,0 +1,191 @@
+import json
+import os
+import secrets
+import sqlite3
+import time
+from urllib.parse import parse_qs, urlsplit
+
+import jwt
+import pytest
+from fastapi.testclient import TestClient
+
+from core.history import History
+from portal.api import create_app
+from portal.jobs import local_runner
+from rules_miner.clusterer import cluster_rules
+from rules_miner.rules_store import write_candidate
+
+REPO = "example/widgets"
+RULES = "/api/repos/" + REPO + "/rules"
+
+
+@pytest.fixture
+def state(monkeypatch, tmp_path):
+    import pytest_socket
+
+    pytest_socket.enable_socket()
+    pytest_socket.disable_socket(allow_unix_socket=True)
+    for name in os.environ.copy():
+        if name.startswith(
+            ("OIDC_", "PORTAL_", "GITHUB_", "AI_", "OPENAI_", "OLLAMA_", "EMBEDDING_", "PGVECTOR_", "KB_", "S3_")
+        ):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("PORTAL_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    return tmp_path
+
+
+def bootstrap(client, state):
+    credentials = dict(username="operator", password=secrets.token_urlsafe())
+    body = dict(**credentials, secret=(state / "bootstrap.secret").read_text().strip())
+    res = client.post("/api/bootstrap", json=body)
+    assert res.json()["role"] == "admin"
+    assert client.post("/api/bootstrap", json=body).status_code == 409
+    assert client.post("/api/repos", json=dict(repo=REPO)).status_code == 403
+    client.headers["X-CSRF-Token"] = res.json()["csrf"]
+    assert client.post("/api/repos", json=dict(repo=REPO)).is_success
+    return credentials
+
+
+def test_local(state):
+    with TestClient(create_app()) as client:
+        assert client.get("/healthz").is_success
+        assert client.get("/api/repos").status_code == 401
+        assert client.get("/api/session").json()["bootstrap"]
+        assert (state / "bootstrap.secret").stat().st_mode & 0o077 == 0
+        assert (
+            client.post("/api/bootstrap", json=dict(username="a", password="x" * 13, secret="bad")).status_code == 403
+        )
+        creds = bootstrap(client, state)
+        assert not (state / "bootstrap.secret").exists()
+        assert creds["password"].encode() not in (state / "portal.db").read_bytes()
+        assert client.post("/api/logout").is_success
+        assert client.get("/api/repos").status_code == 401
+    with TestClient(create_app()) as client:
+        assert client.post("/api/login", json=creds).is_success
+        assert client.get("/api/repos").json() == [dict(repo=REPO, mine=False, selected=True)]
+        with sqlite3.connect(state / "portal.db") as db:
+            db.execute("UPDATE sessions SET expires=0")
+        assert client.get("/api/repos").status_code == 401
+
+
+def test_settings_jobs(state, monkeypatch, test_private_key):
+    calls = []
+
+    def worker(action, repo, env):
+        calls.append((action, repo, env))
+        raise RuntimeError(test_private_key)
+
+    path = state / "key"
+    path.write_text(test_private_key)
+    monkeypatch.setenv("GITHUB_PRIVATE_KEY_PEM_FILE", str(path))
+    with TestClient(create_app(worker)) as c:
+        bootstrap(c, state)
+        assert "GITHUB_APP_ID" in c.post("/api/runs", json=dict(repo=REPO, action="collect")).text
+        for key in ["GITHUB_PRIVATE_KEY_PEM", "OPENAI_BASE_URL", "DATA_DIR", "S3_ENDPOINT_URL"]:
+            res = c.put("/api/settings", json={key: test_private_key})
+            assert res.status_code == 422 and "PRIVATE KEY" not in res.text
+        res = c.put("/api/settings", json=dict(GITHUB_APP_ID="15", GITHUB_INSTALLATION_ID="21"))
+        assert res.is_success and "PRIVATE KEY" not in res.text
+        assert c.post("/api/runs", json=dict(repo=REPO, action="backfill")).status_code == 202
+        assert c.post("/api/runs", json=dict(repo=REPO, action="shell")).status_code == 422
+        assert c.post("/api/runs", json=dict(repo=REPO, action="mine")).status_code == 409
+    assert calls[0][:2] == ("backfill", REPO)
+    assert calls[0][2]["GITHUB_PRIVATE_KEY_PEM"] == test_private_key.strip()
+    assert calls[0][2]["REPOS"] == REPO and "PORTAL_STATE_DIR" not in calls[0][2]
+    assert b"PRIVATE KEY" not in (state / "portal.db").read_bytes()
+    with sqlite3.connect(state / "portal.db") as db:
+        assert db.execute("SELECT status FROM runs").fetchone()[0] == "failed"
+        db.execute("UPDATE runs SET status='running'")
+    create_app()
+    with sqlite3.connect(state / "portal.db") as db:
+        assert db.execute("SELECT status FROM runs").fetchone()[0] == "failed"
+
+
+def test_rules(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    history = History.from_env()
+    candidate = cluster_rules([dict(category="testing", rule="Add regression tests", pr_numbers=[1, 2, 3])])
+    digest = write_candidate(history, REPO, candidate)
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        assert c.get(RULES).json()["rules_hash"] == digest
+        assert c.post(RULES + "/approve", json=dict(rules_hash="0" * 64)).status_code == 409
+        assert c.post(RULES + "/approve", json=dict(rules_hash=digest)).is_success
+        assert c.get(RULES).json()["approved"]
+        assert c.delete("/api/repos/" + REPO).is_success
+        assert c.get(RULES).status_code == 404
+
+
+def test_oidc(state, monkeypatch, respx_mock, test_private_key):
+    issuer = "https://id.example.org"
+    monkeypatch.setenv("OIDC_ISSUER", issuer)
+    monkeypatch.setenv("OIDC_CLIENT_ID", "client")
+    monkeypatch.setenv("OIDC_READER_SUBJECTS", "reader")
+    monkeypatch.setenv("PORTAL_ORIGIN", "https://testserver")
+    respx_mock.get(issuer + "/.well-known/openid-configuration").respond(
+        json=dict(
+            issuer=issuer,
+            authorization_endpoint=issuer + "/authorize",
+            token_endpoint=issuer + "/token",
+            jwks_uri=issuer + "/keys",
+        )
+    )
+    key = jwt.algorithms.RSAAlgorithm.prepare_key(
+        jwt.algorithms.RSAAlgorithm(jwt.algorithms.RSAAlgorithm.SHA256), test_private_key
+    )
+    public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    respx_mock.get(issuer + "/keys").respond(json={"keys": [dict(public, kid="one")]})
+    with TestClient(create_app(), base_url="https://testserver", follow_redirects=False) as c:
+        for subject in ("unknown", "wrong-nonce", "reader"):
+            auth = c.get("/auth/login")
+            query = parse_qs(urlsplit(auth.headers["location"]).query)
+            assert query["code_challenge_method"] == ["S256"]
+            now = int(time.time())
+            claims = dict(
+                iss=issuer,
+                sub="reader" if subject == "wrong-nonce" else subject,
+                aud="client",
+                iat=now,
+                exp=now + 60,
+                nonce=query["nonce"][0] if subject != "wrong-nonce" else "invalid",
+            )
+            token = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "one"})
+            respx_mock.post(issuer + "/token").respond(json={"id_token": token})
+            params = dict(code="synthetic", state=query["state"][0])
+            cb = c.get("/auth/callback", params=params)
+            assert cb.status_code == (403 if subject != "reader" else 303)
+            assert c.get("/auth/callback", params=params).status_code == 403
+        session = c.get("/api/session").json()
+        assert session["role"] == "reader"
+        c.headers["X-CSRF-Token"] = session["csrf"]
+        assert c.post("/api/repos", json=dict(repo=REPO)).status_code == 403
+        assert c.get(RULES).status_code == 404
+
+
+def test_runner(mocker):
+    run = mocker.patch("portal.jobs.subprocess.run")
+    run.return_value.returncode = 0
+    assert local_runner("retry-index", REPO, {})
+    assert run.call_args.args[0][-3:] == ["--retry", "--repo", REPO]
+    assert run.call_args.kwargs["timeout"] > 0
+
+
+def test_repos_costs_busy(state, monkeypatch):
+    monkeypatch.setenv("REPOS", REPO)
+    history = History.from_env()
+    for n, repos in enumerate(([REPO], [REPO, "example/other"])):
+        record = dict(repos=repos, cost_basis="embedding_estimate", est_cost_usd=0.5)
+        history.store.write(f"_runs/{n}.json", json.dumps(record).encode(), "application/json")
+    monkeypatch.setenv("INGESTION_PROVIDER", "bedrock")
+    with TestClient(create_app()) as c:
+        bootstrap(c, state)
+        assert c.get("/api/costs").json() == {"estimated_usd": 0.5}
+        body = dict(repo="example/tool", mine=True)
+        assert c.post("/api/repos", json=body, headers={"Origin": "https://other.example.org"}).status_code == 403
+        assert c.post("/api/repos", json=body).is_success
+        assert [r["selected"] for r in c.get("/api/repos").json()] == [True, False]
+        assert c.put("/api/settings", json=dict(AI_PROVIDER="ollama", AI_MODEL="example")).is_success
+        with sqlite3.connect(state / "portal.db") as db:
+            db.execute("INSERT INTO runs(repo,action,status) VALUES(?, 'mine','running')", (REPO,))
+        assert c.post("/api/runs", json=dict(repo=body["repo"], action="mine")).status_code == 409

@@ -6,6 +6,8 @@ def test_collector_entry_point():
     assert dist.version == "0.1.0"
     entries = {e.name: e.value for e in dist.entry_points if e.group == "console_scripts"}
     assert entries == {
+        "portal-api": "portal.api:main",
+        "portal-web": "portal.api:main",
         "review-advisor": "review_advisor.advisor:main",
         "mcp-server": "mcp_server.server:main",
         "pr-index": "knowledge_base.__main__:main",
