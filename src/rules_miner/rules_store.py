@@ -65,14 +65,12 @@ def write_candidate(history, repo, rules):
         "approved": False,
         "rules_hash": _digest(repo, now, rules),
     }
-    old = history.store.read(base + "rules.md")
-    history.store.write(base + "rules.md", _markdown(doc), "text/markdown")
-    try:
-        history.store.write(base + "rules.json", json.dumps(doc, indent=2).encode(), "application/json")
-    except Exception:
-        if old is not None:
-            history.store.write(base + "rules.md", old, "text/markdown")
-        raise
+    # The convenience copy may lead rules.json during a crash. Readers always
+    # follow the digest in rules.json to the immutable copy they verified.
+    review = _markdown(doc)
+    history.store.write(base + f"reviews/{doc['rules_hash']}.md", review, "text/markdown")
+    history.store.write(base + "rules.md", review, "text/markdown")
+    history.store.write(base + "rules.json", json.dumps(doc, indent=2).encode(), "application/json")
     return doc["rules_hash"]
 
 
@@ -107,7 +105,7 @@ def _verified(history, repo):
             and doc["rules_hash"] == _digest(repo, doc["generated_at"], doc["rules"])
             and type(doc["approved"]) is bool
             and _valid_rules(doc["rules"])
-            and _markdown(doc) == history.store.read(base + "rules.md")
+            and _markdown(doc) == history.store.read(base + f"reviews/{doc['rules_hash']}.md")
         ):
             return doc
     except (ValueError, KeyError, TypeError, RecursionError):
@@ -119,7 +117,11 @@ def approve_rules(history: History, repo: str, expected_hash: str):
     repo = history.require(repo)
     with locked(history, repo):
         doc = _verified(history, repo)
-        if not doc or doc["rules_hash"] != expected_hash:
+        if (
+            not doc
+            or doc["rules_hash"] != expected_hash
+            or history.store.read(prefix(repo) + "rules.md") != _markdown(doc)
+        ):
             raise ValueError("Review the current candidate and its hash")
         doc["approved"] = True
         base = prefix(repo)

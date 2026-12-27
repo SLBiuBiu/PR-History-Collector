@@ -115,9 +115,10 @@ def test_rules_stale_hash_and_review_copy(setup):
     approve = ["approve", "--repo", REPO, "--hash", digest]
     __main__.main(approve)
     h.store.write(PREFIX + "rules.md", b"edited", "text/markdown")
-    assert not approved_rules(h, REPO)
     with pytest.raises(SystemExit):
         __main__.main(approve)
+    h.store.write(PREFIX + f"reviews/{digest}.md", b"edited", "text/markdown")
+    assert not approved_rules(h, REPO)
     __main__.main(MINE)
     with pytest.raises(SystemExit):
         __main__.main(approve)
@@ -137,3 +138,39 @@ def test_rules_no_budget_preserves_approval(setup, monkeypatch):
     with pytest.raises(SystemExit):
         __main__.main(MINE)
     assert approved_rules(h, REPO)["rules_hash"] == digest
+
+
+def test_rules_interruption_before_publication_keeps_approval(setup, monkeypatch):
+    h, _ = setup
+    __main__.main(MINE)
+    digest = json.loads(h.store.read(PREFIX + "rules.json"))["rules_hash"]
+    __main__.main(["approve", "--repo", REPO, "--hash", digest])
+    original = approved_rules(h, REPO)
+    write = h.store.write
+
+    def interrupt(key, data, content_type):
+        if key == PREFIX + "rules.json":
+            raise KeyboardInterrupt
+        write(key, data, content_type)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(History, "from_env", lambda: h)
+        patch.setattr(h.store, "write", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            __main__.main(MINE)
+    assert approved_rules(History.from_env(), REPO) == original
+    __main__.main(["retry"])
+    assert not approved_rules(h, REPO)
+
+
+def test_rules_retry_includes_later_repositories(setup):
+    h, factory = setup
+    for key in h.store.iter_keys("prs/org=example/repo=widgets/"):
+        h.store.write(key.replace("widgets", "tools"), h.store.read(key), "application/json")
+    factory.return_value.generate.side_effect = [RuntimeError(), reply([RULE]), reply([RULE])]
+    with pytest.raises(SystemExit):
+        __main__.main(["mine"])
+    __main__.main(["retry"])
+    for name in ["widgets", "tools"]:
+        state = h.store.read(PREFIX.replace("widgets", name) + "state.json")
+        assert json.loads(state)["status"] == "completed"

@@ -6,23 +6,25 @@ from .mining import mine_records, require_model
 from .rules_store import approve_rules, locked, prefix, write_candidate
 
 
-def mine(history, repo, model, retry):
+def state(history, repo, status):
+    key = prefix(repo) + "state.json"
+    history.store.write(key, json.dumps({"repo": repo, "status": status}).encode(), "application/json")
+
+
+def mine(history, repo, model):
     with locked(history, repo):
         key = prefix(repo) + "state.json"
-        if retry and json.loads(history.store.read(key) or b"{}").get("status") not in ("failed", "running"):
+        if json.loads(history.store.read(key) or b"{}").get("status") not in ("pending", "failed", "running"):
             return
 
-        def state(status):
-            history.store.write(key, json.dumps({"repo": repo, "status": status}).encode(), "application/json")
-
-        state("running")
+        state(history, repo, "running")
         try:
             rules = mine_records(model, history.records(repo))
             digest = write_candidate(history, repo, rules)
         except Exception:
-            state("failed")
+            state(history, repo, "failed")
             raise
-        state("completed")
+        state(history, repo, "completed")
         print(json.dumps({"repo": repo, "rules_hash": digest, "rules": len(rules)}))
 
 
@@ -42,8 +44,20 @@ def main(argv=None):
             return
         repos = [history.require(args.repo)] if args.repo else history.repos
         model = require_model()
+        if args.cmd == "mine":
+            # Schedule the entire allowlist before the first model call. A
+            # failure or exhausted budget leaves later repositories retryable.
+            schedule_failed = False
+            for repo in repos:
+                try:
+                    with locked(history, repo):
+                        state(history, repo, "pending")
+                except Exception:
+                    schedule_failed = True
+            if schedule_failed:
+                raise RuntimeError("Could not schedule all repositories")
         for repo in repos:
-            mine(history, repo, model, args.cmd == "retry")
+            mine(history, repo, model)
     except Exception:
         parser.exit(1, "Rules operation failed. Check AI_PROVIDER, budget, lease, records and candidate hash.\n")
 

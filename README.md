@@ -172,7 +172,10 @@ rules-miner retry --repo example/widgets
 Set `REVIEWED_HASH` to the full SHA-256 value from the reviewed Markdown.
 Approval requires no AI. It checks the Markdown against `rules.json` and
 binds approval to repository, generation timestamp and rules, including PR
-evidence. A successful new candidate needs fresh approval. Restrict writes to
+evidence. Readers verify the immutable Markdown in `reviews/<hash>.md`
+selected by `rules.json`. If a crash leaves `rules.md` ahead of the current
+JSON, the previous approval remains usable. Run retry before approving.
+A successful new candidate needs fresh approval. Restrict writes to
 the rules directory and repository leases to trusted operators. Anyone with
 write access to both rules and approval records could forge approval.
 
@@ -184,7 +187,8 @@ approval use the same repository lease as collection.
 
 Without `--repo`, mine and retry process the allowlist in order and stop at
 the first failure. Each repository has a `state.json` beside its candidate.
-Retry reruns failed or interrupted (running) repositories from saved PRs with
+Mine schedules all selected repositories before the first model call.
+Retry processes pending, failed or interrupted (running) repositories from saved PRs with
 current settings and a fresh invocation budget. It skips completed and
 unstarted repositories. No GitHub access is needed.
 
