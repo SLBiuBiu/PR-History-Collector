@@ -8,6 +8,7 @@ RUN uv sync --frozen --no-dev --all-extras --no-editable
 
 FROM python:3.12-slim
 WORKDIR /app
+COPY --from=build /app/LICENSE /app/LICENSE
 COPY --from=build /app/.venv /app/.venv
 # Empty named volumes inherit these subdirectories on first use.
 RUN groupadd -g 10001 collector && useradd -m -u 10001 -g collector collector \

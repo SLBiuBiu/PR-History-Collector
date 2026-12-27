@@ -1,0 +1,57 @@
+name: Publish verified release to PyPI
+"on":
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version without v
+        type: string
+        required: true
+  workflow_run:
+    workflows: [Signed release]
+    branches: [main]
+    types: [completed]
+permissions: {}
+concurrency: pypi-publish
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (vars.PYPI_AUTO_PUBLISH == 'true' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      - name: Bind both release files to the tagged source and signed workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          version: ${{ inputs.version }}
+          source_sha: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            version=$(gh api "repos/$GH_REPO/contents/pyproject.toml?ref=$source_sha" --jq .content \
+              | base64 -d | python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["project"]["version"])')
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/v$version" --jq .object.sha)
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$sha" == "$source_sha" ]]
+          gh release view "v$version" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
+          for file in "pr_collector-$version-py3-none-any.whl" "pr_collector-$version.tar.gz"; do
+            gh release download "v$version" --pattern "$file" --dir dist
+            gh attestation verify "dist/$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$sha"
+          done
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

@@ -1,0 +1,161 @@
+name: Signed release
+"on":
+  workflow_dispatch:
+permissions: {}
+concurrency: signed-release
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --branch main \
+            --status success --limit 1 --json headSha --jq '.[0].headSha')" = "$GITHUB_SHA"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" \
+            | jq -r --arg ref "refs/tags/v$version" '.[] | select(.ref == $ref) | .object.sha')
+          [[ -z "$tag_sha" || "$tag_sha" == "$GITHUB_SHA" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  assets:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      version: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build distributions and full repository archive
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/tools" uv==0.13.6
+          export PATH="$RUNNER_TEMP/tools/bin:$PATH"
+          uv build --python 3.12
+          git archive --format=zip --prefix="PR-History-Collector-$version/" HEAD \
+            > "dist/PR-History-Collector-$version.zip"
+          cd dist
+          sha256sum -- *.whl *.tar.gz *.zip > SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+      - name: Publish or resume a matching draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$version"
+          files=(dist/*.whl dist/*.tar.gz dist/*.zip dist/SHA256SUMS)
+          if ! release=$(gh release view "$tag" --json isDraft,targetCommitish,assets); then
+            gh release create "$tag" --target "$GITHUB_SHA" --generate-notes "${files[@]}"
+            exit 0
+          fi
+          jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<< "$release"
+          for file in "${files[@]}"; do
+            digest=$(jq -r --arg name "${file##*/}" '.assets[] | select(.name == $name) | .digest' <<< "$release")
+            if [[ -z "$digest" ]]; then
+              jq -e '.isDraft' <<< "$release"
+              gh release upload "$tag" "$file"
+            else
+              test "$digest" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            fi
+          done
+          if jq -e '.isDraft' <<< "$release"; then
+            gh release edit "$tag" --draft=false
+          fi
+
+  image:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      version: ${{ needs.check.outputs.version }}
+      IMAGE: ghcr.io/the-peretz/pr-history-collector
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Reuse only a verified image for this commit
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if info=$(docker buildx imagetools inspect "$IMAGE:$version" 2>"$RUNNER_TEMP/inspect.err"); then
+            digest=$(awk '$1 == "Digest:" {print $2}' <<< "$info")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh attestation verify "oci://$IMAGE@$digest" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            grep -Fq "$IMAGE:$version: not found" "$RUNNER_TEMP/inspect.err"
+          fi
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        if: steps.existing.outputs.digest == ''
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.existing.outputs.digest == ''
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: Tag the signed index
+        env:
+          GH_TOKEN: ${{ github.token }}
+          existing: ${{ steps.existing.outputs.digest }}
+          digest: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if [[ -z "$existing" ]]; then
+            docker buildx imagetools create --tag "$IMAGE:$version" "$IMAGE@$digest"
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$digest"
