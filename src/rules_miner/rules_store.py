@@ -1,0 +1,138 @@
+import hashlib
+import json
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from core.history import History
+from .clusterer import cluster_rules
+from .rule_text import CATEGORIES, MIN_RULE_CHARS, clean_rule_text, escape_md
+
+
+def _render_md(org: str, repo: str, rules: list[dict], generated_at: str, content_hash: str) -> str:
+    lines = [
+        f"# Review rules — {org}/{repo}",
+        "",
+        f"Generated: {generated_at}",
+        f"Rules hash: {content_hash}",
+        f"Approve with: `rules-miner approve --repo {org}/{repo} --hash {content_hash}`",
+        "",
+    ]
+    for r in rules:
+        prs = ", ".join(str(n) for n in r["evidence_prs"])
+        # One list line per rule. The model-written text is last, so it cannot pose as metadata, and it is
+        # escaped so it cannot open its own block or markup.
+        lines.append(
+            f"- [{escape_md(r['id'])}] Category: {r['category']} | Support: {r['support']} "
+            f"| Confidence: {r['confidence']} | PRs: {prs} | Rule: {escape_md(r['rule'])}"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def prefix(repo):
+    org, name = repo.split("/")
+    return f"rules/org={org}/repo={name}/"
+
+
+@contextmanager
+def locked(history, repo):
+    with history.store.lease(*history.require(repo).split("/"), uuid4().hex) as acquired:
+        if not acquired:
+            raise RuntimeError("Repository busy")
+        yield
+
+
+def _digest(repo, generated_at, rules):
+    payload = json.dumps([repo, generated_at, rules], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _markdown(doc):
+    return _render_md(*doc["repo"].split("/"), doc["rules"], doc["generated_at"], doc["rules_hash"]).encode()
+
+
+def write_candidate(history, repo, rules):
+    """Called under the repository lease. Publish the canonical object last."""
+    base = prefix(history.require(repo))
+    if not _valid_rules(rules):
+        raise ValueError("Invalid candidate")
+    now = datetime.now(UTC).isoformat()
+    doc = {
+        "repo": repo,
+        "generated_at": now,
+        "rules": rules,
+        "approved": False,
+        "rules_hash": _digest(repo, now, rules),
+    }
+    old = history.store.read(base + "rules.md")
+    history.store.write(base + "rules.md", _markdown(doc), "text/markdown")
+    try:
+        history.store.write(base + "rules.json", json.dumps(doc, indent=2).encode(), "application/json")
+    except Exception:
+        if old is not None:
+            history.store.write(base + "rules.md", old, "text/markdown")
+        raise
+    return doc["rules_hash"]
+
+
+def _valid_rules(rules):
+    if not isinstance(rules, list) or not rules:
+        return False
+    asks = []
+    for rule in rules:
+        text = rule["rule"]
+        numbers = rule["evidence_prs"]
+        if (
+            not isinstance(text, str)
+            or len(text) < MIN_RULE_CHARS
+            or clean_rule_text(text) != text
+            or rule["category"] not in CATEGORIES
+            or not isinstance(numbers, list)
+            or any(type(n) is not int or n < 1 for n in numbers)
+            or type(rule["support"]) is not int
+        ):
+            return False
+        asks.append({"category": rule["category"], "rule": text, "pr_numbers": numbers})
+    return rules == cluster_rules(asks, min_support=1)
+
+
+def _verified(history, repo):
+    base = prefix(repo)
+    try:
+        doc = json.loads(history.store.read(base + "rules.json") or b"{}")
+        if (
+            set(doc) == {"repo", "rules", "generated_at", "rules_hash", "approved"}
+            and doc["repo"] == repo
+            and doc["rules_hash"] == _digest(repo, doc["generated_at"], doc["rules"])
+            and type(doc["approved"]) is bool
+            and _valid_rules(doc["rules"])
+            and _markdown(doc) == history.store.read(base + "rules.md")
+        ):
+            return doc
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return {}
+
+
+def approve_rules(history: History, repo: str, expected_hash: str):
+    repo = history.require(repo)
+    with locked(history, repo):
+        doc = _verified(history, repo)
+        if not doc or doc["rules_hash"] != expected_hash:
+            raise ValueError("Review the current candidate and its hash")
+        doc["approved"] = True
+        base = prefix(repo)
+        history.store.write(base + "approval.sha256", expected_hash.encode(), "text/plain")
+        history.store.write(base + "rules.json", json.dumps(doc, indent=2).encode(), "application/json")
+
+
+def approved_rules(history: History, repo: str) -> dict:
+    repo = history.require(repo)
+    doc = _verified(history, repo)
+    if (
+        doc.get("approved") is True
+        and history.store.read(prefix(repo) + "approval.sha256") == doc["rules_hash"].encode()
+    ):
+        return doc
+    return {}

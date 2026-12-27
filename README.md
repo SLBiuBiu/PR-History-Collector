@@ -153,3 +153,42 @@ Reported usage settles the charge. An uncertain response or overrun stops
 further paid calls on that adapter. Model requests have no automatic retries.
 Prices and framing estimates can differ from actual charges. Use provider
 controls for account-wide limits.
+
+### Mine and approve review rules
+
+Configure history access and opt in to generation above. Mining sends bounded
+review text, inline diff context, titles and marked CI fixes to the selected
+model. It excludes bot reviews and author replies. Review the evidence yourself
+before approving. A model can cite a real PR and still misunderstand it.
+
+```sh
+rules-miner mine --repo example/widgets
+# Read rules/org=example/repo=widgets/rules.md in the configured store.
+rules-miner approve --repo example/widgets --hash "$REVIEWED_HASH"
+rules-miner-eval --repo example/widgets --cutoff 2025-01-01
+rules-miner retry --repo example/widgets
+```
+
+Set `REVIEWED_HASH` to the full SHA-256 value from the reviewed Markdown.
+Approval requires no AI. It checks the Markdown against `rules.json` and
+binds approval to repository, generation timestamp and rules, including PR
+evidence. A successful new candidate needs fresh approval. Restrict writes to
+the rules directory and repository leases to trusted operators. Anyone with
+write access to both rules and approval records could forge approval.
+
+The default `MINER_BATCH_SIZE` is 20 PRs (range 1–20). Set
+`CONSOLIDATE_RULES=false` to skip model-assisted grouping. `MIN_SUPPORT`
+defaults to three distinct PRs. Empty results, invalid evidence, failed model
+calls and budget exhaustion leave previous candidates intact. Mining and
+approval use the same repository lease as collection.
+
+Without `--repo`, mine and retry process the allowlist in order and stop at
+the first failure. Each repository has a `state.json` beside its candidate.
+Retry reruns failed or interrupted (running) repositories from saved PRs with
+current settings and a fresh invocation budget. It skips completed and
+unstarted repositories. No GitHub access is needed.
+
+Evaluation mines in memory from PRs dated before the cutoff and reports the
+fraction of later human review bodies and inline comments the model judges
+covered. It uses merge date or, for unmerged PRs, creation date. It writes
+nothing to the store.

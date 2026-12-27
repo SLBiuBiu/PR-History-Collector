@@ -5,4 +5,8 @@ def test_collector_entry_point():
     dist = distribution("pr-collector")
     assert dist.version == "0.1.0"
     entries = {e.name: e.value for e in dist.entry_points if e.group == "console_scripts"}
-    assert entries == {"pr-collector": "collector.__main__:main"}
+    assert entries == {
+        "rules-miner": "rules_miner.__main__:main",
+        "rules-miner-eval": "rules_miner.holdout:main",
+        "pr-collector": "collector.__main__:main",
+    }

@@ -7,6 +7,8 @@ license-files = ["LICENSE", "NOTICE*"]
 dependencies = ["httpx>=0.27", "pyjwt[crypto]>=2.8", "boto3>=1.34"]
 
 [project.scripts]
+rules-miner = "rules_miner.__main__:main"
+rules-miner-eval = "rules_miner.holdout:main"
 pr-collector = "collector.__main__:main"
 
 [dependency-groups]
@@ -17,7 +19,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/collector", "src/core", "src/providers"]
+packages = ["src/collector", "src/core", "src/providers", "src/rules_miner"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
