@@ -83,7 +83,7 @@ def _endpoint(raw: str) -> str:
     return raw
 
 
-def _providers() -> tuple[str, str]:
+def providers_from_env() -> tuple[str, str]:
     if legacy_managed_env():
         return "s3", "bedrock"
     env = os.environ
@@ -105,6 +105,16 @@ def _providers() -> tuple[str, str]:
     if ingestion == "bedrock" and "S3_ENDPOINT_URL" in env:
         raise ConfigError("S3_ENDPOINT_URL cannot be used with Bedrock")
     return storage, ingestion
+
+
+def storage_options(storage: str) -> dict:
+    return dict(
+        storage_provider=storage,
+        data_dir=os.environ.get("DATA_DIR", "./data"),
+        s3_endpoint_url=_endpoint(os.environ["S3_ENDPOINT_URL"]) if "S3_ENDPOINT_URL" in os.environ else None,
+        s3_bucket=_required("S3_BUCKET") if storage == "s3" else "",
+        aws_region=os.environ.get("AWS_REGION", DEFAULT_AWS_REGION),
+    )
 
 
 @dataclass
@@ -139,7 +149,7 @@ class Config:
 
     @classmethod
     def from_env(cls) -> "Config":
-        storage, ingestion = _providers()
+        storage, ingestion = providers_from_env()
         managed = ingestion == "bedrock"
         raw_repos = os.environ.get("REPOS") if managed else _required("REPOS")
         installation = _number("GITHUB_INSTALLATION_ID", int, _required("GITHUB_INSTALLATION_ID"))
@@ -159,11 +169,8 @@ class Config:
             github_installation_id=installation,
             github_private_key_pem=_required("GITHUB_PRIVATE_KEY_PEM"),
             repos=[] if raw_repos is None else _parse_repos(raw_repos),
-            storage_provider=storage,
             ingestion_provider=ingestion,
-            data_dir=os.environ.get("DATA_DIR", "./data"),
-            s3_endpoint_url=_endpoint(os.environ["S3_ENDPOINT_URL"]) if "S3_ENDPOINT_URL" in os.environ else None,
-            s3_bucket=_required("S3_BUCKET") if storage == "s3" else "",
+            **storage_options(storage),
             kb_id=_required("KB_ID") if managed else "",
             kb_data_source_id=_required("KB_DATA_SOURCE_ID") if managed else "",
             since_months=months,
@@ -171,6 +178,5 @@ class Config:
             spend_limit_usd=parse_spend_limit_usd("SPEND_LIMIT_USD", os.environ.get("SPEND_LIMIT_USD", "250"))
             if managed
             else 250.0,
-            aws_region=os.environ.get("AWS_REGION", DEFAULT_AWS_REGION),
             repos_from_lake=raw_repos is None,
         )

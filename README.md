@@ -119,3 +119,37 @@ read and query access according to repository permissions.
 CI fix comments now use the generic prefix `<!-- ci-fix v` within the first 200
 characters after leading whitespace. Update comment producers that use older
 markers. Anyone can supply the prefix, so it does not authenticate the author.
+
+## Reading history and choosing models
+
+History readers use the collector's storage settings and require a comma-separated
+`REPOS` allowlist of `owner/name` entries, case insensitive. Use plain names
+here even if you configured collection with GitHub URLs. Readers need no GitHub
+credentials. Grant S3 readers list access for the allowed prefixes and read
+access for the corresponding records.
+
+Generation and embedding are independent and disabled by default. Set
+`AI_PROVIDER` with `AI_MODEL`, or `EMBEDDING_PROVIDER` with `EMBEDDING_MODEL`.
+Choose a provider authorized to receive the repository content.
+
+- `openai` uses `OPENAI_API_KEY` and `OPENAI_BASE_URL` (default
+  `https://api.openai.com/v1`). A custom endpoint receives the key.
+- `ollama` uses its OpenAI-compatible API at `OLLAMA_BASE_URL` (default
+  `http://127.0.0.1:11434/v1`). HTTP is allowed only on loopback for either API.
+- `bedrock` uses AWS credentials and `AWS_REGION` for Converse or Titan text
+  embeddings. Provide the corresponding model ID for each enabled operation.
+- `none` disables the operation.
+
+Except for loopback Ollama, set positive decimal prices in USD per million
+tokens and a budget in USD for each enabled operation. Generation uses
+`AI_INPUT_USD_PER_MILLION`, `AI_OUTPUT_USD_PER_MILLION` and `AI_BUDGET_USD`.
+Embedding uses `EMBEDDING_INPUT_USD_PER_MILLION` and `EMBEDDING_BUDGET_USD`.
+
+Create one adapter per operation per invocation and reuse it for all calls.
+The in-memory balance is shared by concurrent calls on that adapter. New
+adapters and separate processes start fresh. Each request reserves one input
+token per UTF-8 byte plus 128 for framing and the requested output maximum.
+Reported usage settles the charge. An uncertain response or overrun stops
+further paid calls on that adapter. Model requests have no automatic retries.
+Prices and framing estimates can differ from actual charges. Use provider
+controls for account-wide limits.

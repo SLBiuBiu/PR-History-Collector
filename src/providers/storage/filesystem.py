@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from core.storage import repository_lock_key
+from core.storage import directory_prefix, repository_lock_key
 
 
 def _require_private_directory(info: os.stat_result) -> None:
@@ -43,6 +43,21 @@ class FileStore:
                 stack.callback(os.close, parent)
                 _require_private_directory(os.fstat(parent))
             yield parent, parts[-1]
+
+    def iter_keys(self, prefix: str) -> Iterator[str]:
+        prefix = directory_prefix(prefix)
+        try:
+            with self._parent(prefix + "_", create=False) as (parent, _):
+                for name in os.listdir(parent):
+                    info = os.lstat(name, dir_fd=parent)
+                    if stat.S_ISDIR(info.st_mode):
+                        yield from self.iter_keys(prefix + name)
+                    elif stat.S_ISREG(info.st_mode):
+                        yield prefix + name
+                    else:
+                        raise ValueError("Expected a regular file or directory")
+        except FileNotFoundError:
+            return
 
     def read(self, key: str) -> bytes | None:
         try:

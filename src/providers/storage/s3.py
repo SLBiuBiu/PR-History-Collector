@@ -3,13 +3,22 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from collector.run_lock import acquire_collector_lock, release_collector_lock
-from core.storage import repository_lock_key
+from core.storage import directory_prefix, repository_lock_key
 
 
 class S3Store:
     def __init__(self, bucket: str, client):
         self.bucket = bucket
         self.client = client
+
+    def iter_keys(self, prefix: str) -> Iterator[str]:
+        prefix = directory_prefix(prefix)
+        paginator = self.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                key = item["Key"]
+                if key.startswith(prefix):
+                    yield key
 
     def read(self, key: str) -> bytes | None:
         try:

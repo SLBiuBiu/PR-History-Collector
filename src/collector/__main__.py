@@ -7,6 +7,8 @@ import signal
 import sys
 from contextlib import ExitStack
 
+from providers.storage import aws_client as _aws_client, make_store as _portable_store
+
 from . import metrics
 from .config import DEFAULT_AWS_REGION, Config, ConfigError, legacy_managed_env
 from .repo_config import REPOS_CONFIG_KEY, load_repo_config, set_repo_state
@@ -23,15 +25,6 @@ COST_BASIS = "embedding_estimate"
 
 def _stop_on_sigterm(signum, frame) -> None:
     raise SystemExit(SIGTERM_EXIT_CODE)
-
-
-def _aws_client(service: str, region: str, **kwargs):
-    import boto3
-    from botocore.config import Config as SDKConfig
-
-    # Only the explicit, validated S3 endpoint may redirect collector traffic.
-    config = SDKConfig(ignore_configured_endpoint_urls=True)
-    return boto3.client(service, region_name=region, config=config, **kwargs)
 
 
 def _cloudwatch_client(region: str):
@@ -103,18 +96,6 @@ def _github_client(cfg: Config, http):
 
     tp = TokenProvider(cfg.github_app_id, cfg.github_installation_id, cfg.github_private_key_pem, http)
     return GitHubClient(tp, http)
-
-
-def _portable_store(cfg: Config):
-    if cfg.storage_provider == "filesystem":
-        from providers.storage.filesystem import FileStore
-
-        return FileStore(cfg.data_dir)
-
-    from providers.storage.s3 import S3Store
-
-    client = _aws_client("s3", cfg.aws_region, endpoint_url=cfg.s3_endpoint_url)
-    return S3Store(cfg.s3_bucket, client)
 
 
 def _portable(cfg: Config) -> None:
