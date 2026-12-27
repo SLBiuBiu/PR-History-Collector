@@ -267,7 +267,10 @@ and read/write access to the collector checkpoints and lock.
   If the original start response was lost, retry reuses the saved client
   token. Check the status again later to confirm completion.
 
-Both commands take the collector lock. The collector records its request
+Both commands take the collector lock. The collector saves a pending cost
+estimate before each document write. Interrupted writes can therefore
+overestimate pending spend. If recovery encounters an unexpected balance,
+it stops and preserves both checkpoints. The collector records its request
 before dispatch and saves the job ID in `_checkpoints/_ingestion.json`
 before clearing the submitted tokens from `_checkpoints/_spend_state.json`.
 Later writes remain queued. Keep both objects across restarts. A failed

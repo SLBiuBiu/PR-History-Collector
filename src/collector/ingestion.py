@@ -60,7 +60,11 @@ class Ingestion:
         # If interrupted after saving the ID, finish this exact reset before
         # permitting further writes. Repeating the reset is safe under the lock.
         if self.status == "accepted":
-            spend.write_pending_tokens(self.remaining)
+            balance = spend.read_pending_tokens()
+            if balance != self.remaining:
+                if balance != self.reserved + self.remaining:
+                    raise ValueError("Unexpected pending balance during ingestion settlement")
+                spend.write_pending_tokens(self.remaining)
             self.status = "submitted"
             self.save(spend.store)
 

@@ -136,19 +136,22 @@ def test_unknown_status_and_scope_and_lock(managed, monkeypatch, s3):
     assert m.agent.get_ingestion_job.call_count == 2
 
 
-def test_restart_after_job_saved_before_spend_reset(managed, monkeypatch, s3):
+@pytest.mark.parametrize("already_reset", [False, True])
+def test_restart_after_job_saved_before_spend_reset(managed, monkeypatch, s3, already_reset):
     m = managed
     write = m.spend.write_pending_tokens
 
     def fail_reset(n):
         if n == 0:
+            if already_reset:
+                write(0)
             raise OSError
         write(n)
 
     monkeypatch.setattr(m.spend, "write_pending_tokens", fail_reset)
     with pytest.raises(OSError):
         m.collect()
-    assert m.spend.read_pending_tokens() == 100
+    assert m.spend.read_pending_tokens() == (0 if already_reset else 100)
     assert json.loads(s3.objects["_checkpoints/_ingestion.json"])["job_id"] == "one"
     m.status("COMPLETE")
     main(["--status"])
@@ -166,4 +169,25 @@ def test_damaged_state_cannot_skip_budget(managed, s3):
     managed.status("FAILED")
     with pytest.raises(SystemExit):
         main(["--retry"])
+    assert managed.agent.start_ingestion_job.call_count == 1
+
+
+@pytest.mark.parametrize("balance", [99, 101])
+def test_unexpected_balance_preserved_after_interrupted_reset(managed, monkeypatch, balance):
+    write = managed.spend.write_pending_tokens
+
+    def fail_reset(n):
+        if n == 0:
+            raise OSError
+        write(n)
+
+    monkeypatch.setattr(managed.spend, "write_pending_tokens", fail_reset)
+    with pytest.raises(OSError):
+        managed.collect()
+    write(balance)
+    managed.status("COMPLETE")
+    with pytest.raises(SystemExit):
+        main(["--retry"])
+    assert managed.spend.read_pending_tokens() == balance
+    managed.agent.get_ingestion_job.assert_not_called()
     assert managed.agent.start_ingestion_job.call_count == 1

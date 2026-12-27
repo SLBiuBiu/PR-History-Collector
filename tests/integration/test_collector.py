@@ -63,6 +63,7 @@ class FakeSpendState:
     def write_pending_tokens(self, tokens):
         if self.fail:
             raise OSError("s3 unavailable")
+        self.stored = tokens
         self.written.append(tokens)
 
 
@@ -527,7 +528,8 @@ def test_run_seeded_backlog_over_limit_halts_before_collecting():
 
     assert summary["halted"] is True
     assert gh.cursors_seen == []
-    assert spend_state.written == [1_000_000]
+    assert spend_state.stored == 1_000_000
+    assert spend_state.written == []
     assert cw.metrics["RunFailed"] == (0.0, "Count")
 
 
@@ -1146,3 +1148,53 @@ def test_skipped_pr_watermark_is_the_oldest_skipped_updated_at(old_watermark, ex
 
     assert summary["repos_failed"] == 1
     assert _widgets_checkpoints(storage) == [(None, expected)]
+
+
+def test_failed_reservation_blocks_record_and_checkpoint(s3, monkeypatch):
+    from collector.spend_state import SpendState
+    from collector.storage import Storage
+
+    spend = SpendState(s3, "lake")
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    agent = FakeAgent()
+    storage = Storage("lake", s3)
+    cfg = _cfg(["example/widgets"])
+    now = "2026-06-20T00:00:00Z"
+    monkeypatch.setattr(spend, "write_pending_tokens", MagicMock(side_effect=OSError))
+    summary = run(cfg, gh, storage, SpendGuard(1), FakeCW(), agent, redact, now, spend_state=spend)
+    assert summary["run_failed"]
+    assert not any(k.startswith(("prs/", "kb/", "_checkpoints/example/")) for k in s3.objects)
+    assert not agent.calls
+    restarted = SpendState(s3, "lake")
+    summary = run(cfg, gh, storage, SpendGuard(1), FakeCW(), agent, redact, now, spend_state=restarted)
+    assert summary["collected"] == 1
+    assert summary["ingestion_job_id"] == "job-9"
+
+
+def test_reservation_durable_before_record_and_restart(s3, monkeypatch):
+    from collector.spend_state import SpendState
+    from collector.storage import Storage
+
+    spend = SpendState(s3, "lake")
+    spend.write_pending_tokens(10)
+    gh = FakeGH({"example/widgets": [_page([_node(7)])]})
+    storage = Storage("lake", s3)
+    cfg = _cfg(["example/widgets"])
+    agent = FakeAgent()
+    now = "2026-06-20T00:00:00Z"
+    saved = []
+
+    def crash(*args):
+        saved.append(SpendState(s3, "lake").read_pending_tokens())
+        raise SystemExit
+
+    monkeypatch.setattr(storage, "write_record", crash)
+    guard = SpendGuard(1, initial_tokens=10)
+    with pytest.raises(SystemExit):
+        run(cfg, gh, storage, guard, FakeCW(), agent, redact, now, spend_state=spend)
+    restarted = SpendState(s3, "lake")
+    assert saved == [restarted.read_pending_tokens()]
+    assert saved[0] > 10
+    guard = SpendGuard(0.000002, initial_tokens=restarted.read_pending_tokens())
+    assert run(cfg, gh, storage, guard, FakeCW(), agent, redact, now, spend_state=restarted)["halted"]
+    assert not agent.calls

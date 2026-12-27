@@ -10,6 +10,7 @@ from core.contracts import CollectionConfig, Source
 
 from .records import build_record, estimate_embedding_tokens
 from .storage import Storage
+from .spend_state import SpendState
 from .spend_guard import SpendGuard, SpendGuardNotSeeded, SpendLimitExceeded
 from .github_client import DiffUnavailable
 from . import metrics
@@ -17,6 +18,19 @@ from .ingestion import Ingestion
 
 NAMESPACE = "PRCollector"
 log = logging.getLogger(__name__)
+
+
+class ReservationFailed(RuntimeError):
+    """Abort all collection before advancing beyond unbudgeted work."""
+
+
+def _reserve(spend_state: SpendState | None, total: int) -> None:
+    if spend_state is None:
+        raise ReservationFailed("Missing managed spend state")
+    try:
+        spend_state.write_pending_tokens(total)
+    except Exception as exc:
+        raise ReservationFailed from exc
 
 
 def parse_year(merged_at: str | None, created_at: str | None) -> int:
@@ -70,6 +84,7 @@ def _collect_repo(
     repo: str,
     since_iso: str,
     stats: CollectionStats,
+    spend_state: SpendState | None,
 ) -> bool:
     """Save a retry checkpoint and return False if any PR was skipped."""
     ckpt = storage.read_checkpoint(org, repo)
@@ -110,14 +125,20 @@ def _collect_repo(
                 record = build_record(node, diff, redact_fn, diff_unavailable=diff_unavailable)
                 tokens = estimate_embedding_tokens(org, repo, record) if guard is not None else 0
                 year = parse_year(node.get("mergedAt"), node.get("createdAt"))
-                storage.write_record(org, repo, year, node["number"], record)
-                stats.collected += 1
-                repo_collected += 1
-                if diff_unavailable:
-                    stats.diff_unavailable += 1
                 if guard is not None:
-                    guard.add_tokens(tokens)
-            except SpendLimitExceeded:
+                    # Reserve before publishing. A failed PUT may still have reached
+                    # S3, so retain the estimate even when write_record raises.
+                    _reserve(spend_state, guard.tokens + tokens)
+                try:
+                    storage.write_record(org, repo, year, node["number"], record)
+                    stats.collected += 1
+                    repo_collected += 1
+                    if diff_unavailable:
+                        stats.diff_unavailable += 1
+                finally:
+                    if guard is not None:
+                        guard.add_tokens(tokens)
+            except (SpendLimitExceeded, ReservationFailed):
                 raise
             except Exception as exc:
                 skipped += 1
@@ -162,6 +183,7 @@ def collect_repositories(
     now_iso: str,
     stats: CollectionStats,
     run_id: str,
+    spend_state: SpendState | None = None,
 ) -> None:
     since_iso = _since_iso(now_iso, cfg.since_months)
     # Older injected storage adapters only implement the checkpoint and record methods.
@@ -175,8 +197,10 @@ def collect_repositories(
                     stats.repos_locked += 1
                     log.warning("repo_locked repo=%s/%s", org, repo)
                     continue
-                clean = _collect_repo(cfg, gh, storage, guard, redact_fn, org, repo, since_iso, stats)
-        except SpendLimitExceeded:
+                clean = _collect_repo(
+                    cfg, gh, storage, guard, redact_fn, org, repo, since_iso, stats, spend_state
+                )
+        except (SpendLimitExceeded, ReservationFailed):
             raise
         except Exception as exc:
             stats.repos_failed += 1
@@ -213,17 +237,16 @@ def run(
         job.repos = sorted(set(job.repos).union(repo.lower() for repo in cfg.repos))
         job.save(spend_state.store)
         try:
+            if guard.tokens > stored:
+                _reserve(spend_state, guard.tokens)
             guard.check()
-            collect_repositories(cfg, gh, storage, guard, redact_fn, now_iso, stats, uuid4().hex)
+            collect_repositories(cfg, gh, storage, guard, redact_fn, now_iso, stats, uuid4().hex, spend_state)
+        except ReservationFailed:
+            log.error("spend_state_write_failed")
+            state_write_failed = True
         except SpendLimitExceeded as exc:
             halted = True
             log.warning("spend_halt spent_usd=%.2f", exc.spent_usd)
-        finally:
-            try:
-                spend_state.write_pending_tokens(guard.tokens)
-            except Exception:
-                log.error("spend_state_write_failed")
-                state_write_failed = True
         if not halted and not state_write_failed:
             job.refresh(agent, spend_state)
             job_id = job.dispatch(agent, spend_state, guard.tokens, guard.limit_usd)
