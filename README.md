@@ -322,3 +322,52 @@ behind a trusted TLS proxy with restricted network access.
 
 Tool data is capped at 40,000 JSON characters. Check `truncated=true` on the
 object or final list item before relying on a result. Treat PR text as untrusted input.
+
+## Optional PR review advisor
+
+The reusable workflow posts a nonblocking GitHub.com checklist of up to five
+approved rules with links to historical PRs. It ranks rules by shared words
+with the current PR title, keeping the miner's order on ties. It never reads
+the diff, checks out PR code or calls a model. Only the repository name goes
+to the MCP tool. The comment is visible to everyone who can read the PR, so
+review the guidance and its evidence for that audience before approval.
+
+1. Allow the exact repository in `REPOS`, approve rules and expose the server
+   to the runner at a trusted HTTPS URL ending in `/mcp` without redirects.
+   Use a dedicated server scoped to this repository to limit token access.
+2. Configure the caller repository variable `MCP_URL` and Actions secret
+   `MCP_BEARER_TOKEN`. Protect changes to workflows and the endpoint setting.
+3. Copy `.github/workflows/pr-review-advisor.yml` to the same path on the
+   caller's trusted default branch. Add the following separate caller workflow.
+   Keep this privileged `pull_request_target` job isolated from PR code and
+   artifacts. Leave it out of required status checks.
+
+```yaml
+name: Review checklist
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  pull-requests: write
+jobs:
+  checklist:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/pr-review-advisor.yml
+    secrets:
+      MCP_BEARER_TOKEN: ${{ secrets.MCP_BEARER_TOKEN }}
+```
+
+The job skips forks and Dependabot actors. Runs are serialized per PR.
+The advisor checks the open PR head and rechecks approval before writing.
+It updates only the first marked GitHub Actions bot comment and skips
+identical content. A confirmed loss of approval replaces an existing
+checklist with a notice. Changes take effect on the next run. If the server
+is unreachable, rules are truncated, approval changes mid-run or the
+comment search cannot establish absence within five pages of 100, the
+advisor leaves existing comments alone. Use the displayed commit and
+rules hash to identify older snapshots.
+
+The `review-advisor` entry point expects the Actions event and environment.
+The workflow embeds the same standard-library Python source from
+`src/review_advisor/advisor.py` so it needs no release or checkout. Keep the
+indented copy in sync when editing it. A unit test compares the two.

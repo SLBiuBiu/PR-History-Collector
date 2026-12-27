@@ -11,6 +11,7 @@ mcp = ["fastmcp>=3.4,<4", "uvicorn>=0.30"]
 pgvector = ["psycopg[binary]>=3.2"]
 
 [project.scripts]
+review-advisor = "review_advisor.advisor:main"
 mcp-server = "mcp_server.server:main"
 pr-index = "knowledge_base.__main__:main"
 rules-miner = "rules_miner.__main__:main"
@@ -25,7 +26,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/collector", "src/core", "src/providers", "src/rules_miner", "src/knowledge_base", "src/mcp_server"]
+packages = ["src/collector", "src/core", "src/providers", "src/rules_miner", "src/knowledge_base", "src/mcp_server", "src/review_advisor"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
