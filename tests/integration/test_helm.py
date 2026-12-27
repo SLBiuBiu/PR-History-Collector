@@ -147,3 +147,25 @@ def test_optional_operator_services():
     policy = docs["default-demo-jobsValidatingAdmissionPolicy"]["spec"]
     assert policy["failurePolicy"] == "Fail" and "default:demo-portal" in policy["matchConditions"][0]["expression"]
     assert docs["default-demo-jobsValidatingAdmissionPolicyBinding"]["spec"]["validationActions"] == ["Deny"]
+
+
+def test_gateway_credentials():
+    settings = dict(
+        AI_PROVIDER="gateway",
+        AI_MODEL="team/chat",
+        AI_BUDGET_USD="1",
+        AI_INPUT_USD_PER_MILLION="1",
+        AI_OUTPUT_USD_PER_MILLION="1",
+        GATEWAY_BASE_URL="https://gateway.example.org/v1",
+    )
+    env = mcp_env(settings, aiReview=True)
+    assert env["GATEWAY_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="reader", key="GATEWAY_API_KEY")
+    assert env["GATEWAY_BASE_URL"]["value"] == settings["GATEWAY_BASE_URL"]
+    docs = render(
+        env=settings,
+        existingSecret="worker",
+        secretKeys=["GATEWAY_API_KEY"],
+        cronJobs=dict(mine=dict(schedule="0 1 * * *", action="mine", repo="org/name")),
+    )
+    cron = str(docs["demo-mineCronJob"])
+    assert "GATEWAY_API_KEY" in cron and settings["GATEWAY_BASE_URL"] in cron and "OPENAI_API_KEY" not in cron

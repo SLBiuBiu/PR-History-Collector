@@ -21,7 +21,10 @@
 {{- $keys = list "PGVECTOR_DSN" }}
 {{- $selected = pick $env "EMBEDDING_PROVIDER" "EMBEDDING_MODEL" "EMBEDDING_DIMENSIONS" "EMBEDDING_BUDGET_USD" "EMBEDDING_INPUT_USD_PER_MILLION" "VECTOR_PROVIDER" }}
 {{- end }}
-{{- if eq $provider "openai" }}
+{{- if eq $provider "gateway" }}
+{{- $keys = append $keys "GATEWAY_API_KEY" }}
+{{- $_ := set $selected "GATEWAY_BASE_URL" (required "Set GATEWAY_BASE_URL" $env.GATEWAY_BASE_URL) }}
+{{- else if eq $provider "openai" }}
 {{- $keys = append $keys "OPENAI_API_KEY" }}
 {{- with $env.OPENAI_BASE_URL }}{{- $_ := set $selected "OPENAI_BASE_URL" . }}{{- end }}
 {{- else if eq $provider "ollama" }}

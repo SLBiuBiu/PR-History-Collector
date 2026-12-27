@@ -160,3 +160,17 @@ def test_filesystem_job(cluster, monkeypatch):
     assert spec["securityContext"]["fsGroupChangePolicy"] == "OnRootMismatch"
     assert "PGVECTOR_DSN" in str(spec) and "OPENAI_API_KEY" not in str(spec)
     assert "portal" not in str(spec["volumes"])
+
+
+def test_gateway_job_uses_only_its_secret(cluster, monkeypatch):
+    monkeypatch.setenv("JOB_SECRET_KEYS", "GATEWAY_API_KEY,OPENAI_API_KEY")
+    monkeypatch.setenv("AI_PROVIDER", "gateway")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+    requests, responses = cluster
+    responses.append(httpx.Response(201))
+    submit(State(), KubernetesRunner())
+    pod = requests[0][2]["json"]["spec"]["template"]["spec"]
+    env = {item["name"]: item for item in pod["containers"][0]["env"]}
+    assert env["GATEWAY_API_KEY"]["valueFrom"]["secretKeyRef"] == dict(name="credentials", key="GATEWAY_API_KEY")
+    assert env["GATEWAY_BASE_URL"]["value"] == "https://gateway.example.org/v1"
+    assert "OPENAI_API_KEY" not in env and "OPENAI_BASE_URL" not in env

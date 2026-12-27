@@ -47,7 +47,7 @@ securityContext:
 {{- end }}
 {{- if not (regexMatch "^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,511}$" .Values.image) }}{{ fail "Invalid image" }}{{ end }}
 {{- range $key, $value := .Values.env }}
-{{- if not (regexMatch "^(GITHUB_APP_ID|GITHUB_INSTALLATION_ID|SINCE_MONTHS|INGESTION_PROVIDER|KB_ID|KB_DATA_SOURCE_ID|SPEND_LIMIT_USD|MINER_METRICS|MINER_BATCH_SIZE|MIN_SUPPORT|CONSOLIDATE_RULES|VECTOR_PROVIDER|AI_OUTPUT_USD_PER_MILLION|EMBEDDING_DIMENSIONS|(AI|EMBEDDING)_(PROVIDER|MODEL|BUDGET_USD|INPUT_USD_PER_MILLION)|(OPENAI|OLLAMA)_BASE_URL)$" $key) }}
+{{- if not (regexMatch "^(GITHUB_APP_ID|GITHUB_INSTALLATION_ID|SINCE_MONTHS|INGESTION_PROVIDER|KB_ID|KB_DATA_SOURCE_ID|SPEND_LIMIT_USD|MINER_METRICS|MINER_BATCH_SIZE|MIN_SUPPORT|CONSOLIDATE_RULES|VECTOR_PROVIDER|AI_OUTPUT_USD_PER_MILLION|EMBEDDING_DIMENSIONS|(AI|EMBEDDING)_(PROVIDER|MODEL|BUDGET_USD|INPUT_USD_PER_MILLION)|(OPENAI|GATEWAY|OLLAMA)_BASE_URL)$" $key) }}
 {{- fail "Unsupported env key. Use existing Secrets for credentials." }}
 {{- end }}
 {{- if and (hasSuffix "_BASE_URL" $key) (not (regexMatch "^https://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$" (toString $value))) }}
@@ -60,7 +60,7 @@ securityContext:
 {{- end }}
 {{- end }}
 {{- range $key := .Values.secretKeys }}
-{{- if not (has $key (list "GITHUB_PRIVATE_KEY_PEM" "OPENAI_API_KEY" "PGVECTOR_DSN")) }}{{ fail "Invalid worker Secret key" }}{{ end }}
+{{- if not (has $key (list "GITHUB_PRIVATE_KEY_PEM" "OPENAI_API_KEY" "GATEWAY_API_KEY" "PGVECTOR_DSN")) }}{{ fail "Invalid worker Secret key" }}{{ end }}
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $.Values.existingSecret) }}{{ fail "Set existingSecret to a DNS label" }}{{ end }}
 {{- end }}
 {{- end }}
@@ -92,12 +92,15 @@ securityContext:
 {{- end }}
 {{- range $prefix := $models }}
 {{- $provider := get $env (printf "%s_PROVIDER" $prefix) }}
-{{- if not (has $provider (list "bedrock" "openai" "ollama")) }}{{ fail "Unsupported MCP model provider" }}{{ end }}
+{{- if not (has $provider (list "bedrock" "openai" "gateway" "ollama")) }}{{ fail "Unsupported MCP model provider" }}{{ end }}
 {{- range $suffix := list "PROVIDER" "MODEL" "BUDGET_USD" "INPUT_USD_PER_MILLION" }}
 {{- $key := printf "%s_%s" $prefix $suffix }}
 {{- $_ := set $selected $key (required (printf "Set %s" $key) (get $env $key)) }}
 {{- end }}
-{{- if eq $provider "openai" }}
+{{- if eq $provider "gateway" }}
+{{- $secrets = append $secrets "GATEWAY_API_KEY" }}
+{{- $_ := set $selected "GATEWAY_BASE_URL" (required "Set GATEWAY_BASE_URL" $env.GATEWAY_BASE_URL) }}
+{{- else if eq $provider "openai" }}
 {{- $secrets = append $secrets "OPENAI_API_KEY" }}
 {{- with $env.OPENAI_BASE_URL }}{{- $_ := set $selected "OPENAI_BASE_URL" . }}{{- end }}
 {{- else if eq $provider "ollama" }}

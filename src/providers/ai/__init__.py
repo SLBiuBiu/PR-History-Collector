@@ -19,7 +19,7 @@ def _required(name: str) -> str:
 
 def _endpoint(provider: str) -> tuple[str, bool]:
     default = "https://api.openai.com/v1" if provider == "openai" else "http://127.0.0.1:11434/v1"
-    raw = os.getenv(provider.upper() + "_BASE_URL", default)
+    raw = _required("GATEWAY_BASE_URL") if provider == "gateway" else os.getenv(provider.upper() + "_BASE_URL", default)
     try:
         parsed = urlsplit(raw)
         if (
@@ -83,11 +83,11 @@ class _Model:
                 )
             except Exception:
                 raise RuntimeError("Cannot initialize model client") from None
-        elif provider in ("openai", "ollama"):
+        elif provider in ("openai", "gateway", "ollama"):
             self.base, local = _endpoint(provider)
             self.budget = None if provider == "ollama" and local else Budget(prefix)
-            if provider == "openai":
-                self.headers["Authorization"] = "Bearer " + _required("OPENAI_API_KEY")
+            if provider in ("openai", "gateway"):
+                self.headers["Authorization"] = "Bearer " + _required(provider.upper() + "_API_KEY")
         else:
             raise ValueError("Unsupported model provider")
 

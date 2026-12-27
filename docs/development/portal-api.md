@@ -140,7 +140,7 @@ list independently of CLI `REPOS`.
 
 Operators control storage, ingestion, bucket, model endpoints, data paths
 and AWS configuration through the environment. Restart to apply environment
-changes. For `GITHUB_PRIVATE_KEY_PEM`, `OPENAI_API_KEY`, `PGVECTOR_DSN`,
+changes. For `GITHUB_PRIVATE_KEY_PEM`, `OPENAI_API_KEY`, `GATEWAY_API_KEY`, `PGVECTOR_DSN`,
 `PORTAL_BOOTSTRAP_SECRET` and `OIDC_CLIENT_SECRET`, use the named variable
 or append `_FILE` to name a mounted file. Fixed file references take precedence.
 Rotated provider files are read on the next job. Only submit nonsecret values

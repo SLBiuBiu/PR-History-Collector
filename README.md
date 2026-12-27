@@ -40,6 +40,7 @@ Redaction can miss secrets.
 | Goal | Read |
 | --- | --- |
 | Understand data flow and permissions | [Architecture](docs/architecture.md) · [Security](SECURITY.md) |
+| Choose mining and embedding models | [LLM gateway and Amazon Bedrock](docs/providers.md#llm-gateway-and-bedrock) |
 | Configure storage, models and search | [Providers and CLI](docs/providers.md) · [Settings](.env.example) |
 | Use review guidance | [Rules](docs/providers.md#mine-and-approve-review-rules) · [Mining reports](docs/mining.md) · [MCP](docs/providers.md#read-only-mcp-server) · [Actions](docs/providers.md#optional-pr-review-advisor) |
 | Operate the portal | [Compose](deploy/docker/README.md) · [Console and API](docs/development/portal-api.md) · [Deployment](docs/deployment.md) |

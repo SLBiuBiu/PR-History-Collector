@@ -22,6 +22,7 @@ def test_compose_service_boundaries():
     for credential, owner in [
         ("GITHUB_PRIVATE_KEY_PEM", "portal"),
         ("OPENAI_API_KEY", "portal"),
+        ("GATEWAY_API_KEY", "portal"),
         ("PGVECTOR_DSN", "portal"),
         ("MCP_BEARER_TOKEN", "mcp"),
         ("POSTGRES_PASSWORD", "postgres"),

@@ -47,6 +47,15 @@ kubectl -n history port-forward service/demo-portal 8080:8080
 
 Open http://127.0.0.1:8080. For the default local login, retrieve the generated bootstrap code privately with `kubectl -n history exec deployment/demo-portal -c portal -- cat /state/private/bootstrap.secret` unless you supplied it. Complete setup and stop port-forwarding when finished.
 
+## LLM gateway
+
+Set `env.AI_PROVIDER` or `env.EMBEDDING_PROVIDER` to `gateway`, supply
+`env.GATEWAY_BASE_URL` with an HTTPS API prefix, and configure the
+[models and rates](../../../docs/providers.md#llm-gateway-and-bedrock).
+Put `GATEWAY_API_KEY` in the worker Secret and list it under `secretKeys`.
+For MCP search or AI review using that gateway, also supply the key in
+`mcp.existingSecret`. Use a separate token for MCP where possible.
+
 ## EKS and permissions
 
 Set `storage.provider: s3`, `storage.bucket` and `storage.region`. Under `serviceAccounts.portal.annotations`, `serviceAccounts.worker.annotations` and `serviceAccounts.mcp.annotations` set `eks.amazonaws.com/role-arn` to each workload's distinct IRSA role. Match each trust policy to the namespace and service account (`demo-portal`, `demo-worker`, `demo-mcp` here). Use read-only history access for MCP, history reads and rule approvals for the portal, and workload-specific history writes and optional model or ingestion grants for workers. For managed ingestion set `env.INGESTION_PROVIDER` to `bedrock` and supply `KB_ID`, `KB_DATA_SOURCE_ID` and `SPEND_LIMIT_USD`. Verify costs before scheduling jobs.

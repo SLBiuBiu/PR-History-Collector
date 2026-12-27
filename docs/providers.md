@@ -84,6 +84,8 @@ Generation and embedding are independent and disabled by default. Set
 `AI_PROVIDER` with `AI_MODEL`, or `EMBEDDING_PROVIDER` with `EMBEDDING_MODEL`.
 Choose a provider authorized to receive the repository content.
 
+- `gateway` uses an explicit [OpenAI-compatible LLM gateway](#llm-gateway-and-bedrock)
+  with a dedicated URL and credential. There is no fallback endpoint.
 - `openai` uses `OPENAI_API_KEY` and `OPENAI_BASE_URL` (default
   `https://api.openai.com/v1`). A custom endpoint receives the key.
 - `ollama` uses its OpenAI-compatible API at `OLLAMA_BASE_URL` (default
@@ -105,6 +107,51 @@ Reported usage settles the charge. An uncertain response or overrun stops
 further paid calls on that adapter. Model requests have no automatic retries.
 Prices and framing estimates can differ from actual charges. Use provider
 controls for account-wide limits.
+
+### LLM gateway and Bedrock
+
+Choose the two providers independently. `AI_PROVIDER` controls rule extraction,
+consolidation, holdout evaluation and optional model review. With
+`VECTOR_PROVIDER=pgvector`, `EMBEDDING_PROVIDER` controls document and query
+vectors. With `VECTOR_PROVIDER=bedrock`, the managed Knowledge Base handles
+embeddings internally. Changing `EMBEDDING_PROVIDER` cannot redirect that service.
+
+For a gateway, configure the operator environment or Compose `.env` with
+your own model aliases. Supply `GATEWAY_API_KEY` through a private environment
+or secret, and set the rates and budgets described above before running a job.
+
+```dotenv
+GATEWAY_BASE_URL=https://gateway.example.org/v1
+AI_PROVIDER=gateway
+AI_MODEL=team/review
+VECTOR_PROVIDER=pgvector
+EMBEDDING_PROVIDER=gateway
+EMBEDDING_MODEL=team/embeddings
+EMBEDDING_DIMENSIONS=1024
+```
+
+The base URL must include the gateway's API prefix. The client appends
+`/chat/completions` or `/embeddings` and uses bearer authentication.
+Use HTTPS outside loopback. The gateway must return OpenAI-compatible
+responses with token usage and a completed chat response. Use a stable
+embedding model alias and its actual dimensions. Configure [PostgreSQL](#postgresql)
+and `PGVECTOR_DSN` for vector search. Rebuild the index when changing
+embedding models, endpoints or providers.
+
+In the portal, the operator supplies the URL and key before startup.
+Choose **gateway** under **Providers** for either or both operations.
+The portal accepts a mounted `GATEWAY_API_KEY_FILE`. Restart after changing
+the URL. Standalone commands read exported environment variables directly.
+
+To mine via Bedrock while keeping gateway embeddings, change only
+`AI_PROVIDER=bedrock` and `AI_MODEL` to a Converse-compatible model ID
+or inference profile ARN. Set `AWS_REGION`, grant the calling identity
+model invocation access and adjust generation rates. For the reverse setup,
+keep gateway mining and use `EMBEDDING_PROVIDER=bedrock` with a Titan
+text embedding model ID such as `amazon.titan-embed-text-v2:0`. Match
+`EMBEDDING_DIMENSIONS` to the model's default output size and configure
+its own rates. Bedrock uses the AWS SDK credential chain. The Compose
+stack does not forward host AWS credentials automatically.
 
 ### Mine and approve review rules
 

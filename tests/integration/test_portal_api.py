@@ -27,7 +27,19 @@ def state(monkeypatch, tmp_path):
     pytest_socket.disable_socket(allow_unix_socket=True)
     for name in os.environ.copy():
         if name.startswith(
-            ("OIDC_", "PORTAL_", "GITHUB_", "AI_", "OPENAI_", "OLLAMA_", "EMBEDDING_", "PGVECTOR_", "KB_", "S3_")
+            (
+                "OIDC_",
+                "PORTAL_",
+                "GITHUB_",
+                "AI_",
+                "OPENAI_",
+                "GATEWAY_",
+                "OLLAMA_",
+                "EMBEDDING_",
+                "PGVECTOR_",
+                "KB_",
+                "S3_",
+            )
         ):
             monkeypatch.delenv(name)
     monkeypatch.setenv("PORTAL_STATE_DIR", str(tmp_path))
@@ -391,3 +403,31 @@ def test_verify_and_backfill(state, monkeypatch, respx_mock, test_private_key):
         assert events[0]["actor"] == "operator"
         assert c.delete("/api/repos/" + repo).is_success
         assert c.get(f"/api/runs/{identifier}").status_code == 404
+
+
+def test_gateway_settings_and_worker_secret(state, monkeypatch):
+    calls = []
+    with TestClient(create_app(lambda action, repo, env: calls.append(env) or True)) as client:
+        bootstrap(client, state)
+        client.post("/api/repos", json=dict(repo=REPO, mine=True))
+        options = client.put(
+            "/api/settings",
+            json=dict(
+                AI_PROVIDER="gateway",
+                AI_MODEL="team/chat",
+                AI_INPUT_USD_PER_MILLION="1",
+                AI_OUTPUT_USD_PER_MILLION="2",
+                AI_BUDGET_USD="3",
+            ),
+        ).json()
+        assert {"GATEWAY_BASE_URL", "GATEWAY_API_KEY"} <= set(options["missing"]["mine"])
+        monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+        monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
+        monkeypatch.setenv("OPENAI_API_KEY", "unused")
+        for key in ("GATEWAY_API_KEY", "GATEWAY_BASE_URL"):
+            assert client.put("/api/settings", json={key: "changed"}).status_code == 422
+        response = client.get("/api/settings")
+        assert not response.json()["missing"]["mine"]
+        assert "gateway-test" not in response.text and "gateway.example.org" not in response.text
+        assert client.post("/api/runs", json=dict(repo=REPO, action="mine", confirm_repo=REPO)).status_code == 202
+        assert calls[0]["GATEWAY_API_KEY"] == "gateway-test" and "OPENAI_API_KEY" not in calls[0]

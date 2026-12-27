@@ -10,7 +10,7 @@ from .auth import secret
 from .jobs import COMMANDS
 
 
-MODELS = ["none", "openai", "ollama", "bedrock"]
+MODELS = ["none", "openai", "gateway", "ollama", "bedrock"]
 CHOICES = {
     "AI_PROVIDER": MODELS,
     "EMBEDDING_PROVIDER": MODELS,
@@ -25,7 +25,7 @@ RATES = {
 }
 NUMBERS = {"GITHUB_APP_ID", "GITHUB_INSTALLATION_ID", "SINCE_MONTHS", "EMBEDDING_DIMENSIONS"}
 FIELDS = sorted({*CHOICES, *RATES, *NUMBERS, "AI_MODEL", "EMBEDDING_MODEL"})
-SECRETS = ("GITHUB_PRIVATE_KEY_PEM", "OPENAI_API_KEY", "PGVECTOR_DSN")
+SECRETS = ("GITHUB_PRIVATE_KEY_PEM", "OPENAI_API_KEY", "GATEWAY_API_KEY", "PGVECTOR_DSN")
 
 
 def valid(name, value):
@@ -108,10 +108,10 @@ def settings(db):
                 invalid.append(prefix + "_PROVIDER")
             else:
                 required.append(prefix + "_MODEL")
-                if provider == "openai":
-                    required.append("OPENAI_API_KEY")
+                if provider in ("openai", "gateway"):
+                    required.append(provider.upper() + "_API_KEY")
                 local = False
-                if provider in ("openai", "ollama"):
+                if provider in ("openai", "gateway", "ollama"):
                     try:
                         _, local = _endpoint(provider)
                     except ValueError:
@@ -160,14 +160,17 @@ def environment(action, repo, config):
         if config["ingestion"] == "bedrock":
             names.update({"INGESTION_PROVIDER", "KB_ID", "KB_DATA_SOURCE_ID", "SPEND_LIMIT_USD"})
     else:
-        names.update({"OPENAI_BASE_URL", "OLLAMA_BASE_URL", "MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
+        names.update({"MINER_BATCH_SIZE", "MIN_SUPPORT", "CONSOLIDATE_RULES"})
         prefix = "AI" if action.endswith("mine") else "EMBEDDING"
         if prefix == "AI":
             names.add("MINER_METRICS")
         if prefix == "EMBEDDING":
             credentials.append("PGVECTOR_DSN")
-        if config["values"][prefix + "_PROVIDER"] == "openai":
-            credentials.append("OPENAI_API_KEY")
+        provider = config["values"][prefix + "_PROVIDER"]
+        if provider in ("openai", "gateway", "ollama"):
+            names.add(provider.upper() + "_BASE_URL")
+        if provider in ("openai", "gateway"):
+            credentials.append(provider.upper() + "_API_KEY")
     env = {key: os.environ[key] for key in names if os.getenv(key)}
     env.update({k: v for k, v in config["values"].items() if v})
     if os.getenv("PORTAL_RUNNER") != "kubernetes":

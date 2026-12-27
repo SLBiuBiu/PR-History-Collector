@@ -63,9 +63,9 @@ def worker_env(action, repo, env, secret, keys):
             credentials.add("PGVECTOR_DSN")
         names.update(key for key in FIELDS if key.startswith(prefix + "_"))
         provider = env.get(prefix + "_PROVIDER")
-        if provider == "openai":
-            credentials.add("OPENAI_API_KEY")
-            names.add("OPENAI_BASE_URL")
+        if provider in ("openai", "gateway"):
+            credentials.add(provider.upper() + "_API_KEY")
+            names.add(provider.upper() + "_BASE_URL")
         if provider == "ollama":
             names.add("OLLAMA_BASE_URL")
     if not credentials <= keys:

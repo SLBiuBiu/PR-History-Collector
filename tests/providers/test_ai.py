@@ -13,7 +13,7 @@ from providers.ai import embedder_from_env, generator_from_env
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     for name in tuple(os.environ):
-        if name.startswith(("AI_", "OPENAI_", "OLLAMA_", "EMBEDDING_")):
+        if name.startswith(("AI_", "OPENAI_", "GATEWAY_", "OLLAMA_", "EMBEDDING_")):
             monkeypatch.delenv(name)
 
 
@@ -191,3 +191,78 @@ def test_inconsistent_usage(monkeypatch, respx_mock):
     respx_mock.post().respond(json=payload)
     with pytest.raises(RuntimeError):
         generator_from_env().generate("x", 2)
+
+
+def test_gateway_routes_models_and_uses_own_key(monkeypatch, respx_mock):
+    configure(monkeypatch, "gateway")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/proxy/v1/")
+    monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
+    monkeypatch.setenv("AI_MODEL", "team/chat")
+    monkeypatch.setenv("EMBEDDING_MODEL", "team/embed")
+    chat = respx_mock.post("https://gateway.example.org/proxy/v1/chat/completions").respond(json=reply())
+    embed = respx_mock.post("https://gateway.example.org/proxy/v1/embeddings").respond(
+        json={"data": [{"embedding": [1, 2]}], "usage": {"prompt_tokens": 1}}
+    )
+    assert generator_from_env().generate("review", 10).text == "ok"
+    assert embedder_from_env().embed("review") == [1, 2]
+    for route, expected in [(chat, "team/chat"), (embed, "team/embed")]:
+        request = route.calls.last.request
+        assert request.headers["Authorization"] == "Bearer gateway-test"
+        assert json.loads(request.content)["model"] == expected
+
+
+def test_gateway_requires_explicit_config(monkeypatch):
+    configure(monkeypatch, "gateway")
+    with pytest.raises(ValueError, match="GATEWAY_BASE_URL"):
+        generator_from_env()
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+    with pytest.raises(ValueError, match="GATEWAY_API_KEY"):
+        embedder_from_env()
+    monkeypatch.setenv("GATEWAY_BASE_URL", "http://remote.example.org/v1")
+    with pytest.raises(ValueError, match="HTTPS"):
+        generator_from_env()
+
+
+@pytest.mark.parametrize("chat,embedding", [("gateway", "bedrock"), ("bedrock", "gateway")])
+def test_mining_and_indexing_mixed_providers(monkeypatch, respx_mock, mocker, chat, embedding):
+    from knowledge_base.postgres import Index
+    from rules_miner.mining import mine_records, require_model
+
+    configure(monkeypatch, chat)
+    monkeypatch.setenv("AI_MODEL", "chat-model")
+    monkeypatch.setenv("AI_BUDGET_USD", "1")
+    monkeypatch.setenv("GATEWAY_API_KEY", "gateway-test")
+    monkeypatch.setenv("GATEWAY_BASE_URL", "https://gateway.example.org/v1")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", embedding)
+    monkeypatch.setenv("EMBEDDING_MODEL", "embed-model")
+    monkeypatch.setenv("EMBEDDING_DIMENSIONS", "2")
+    monkeypatch.setenv("PGVECTOR_DSN", "unused")
+    monkeypatch.setenv("MIN_SUPPORT", "3")
+    monkeypatch.setenv("MINER_BATCH_SIZE", "20")
+    runtime = mocker.patch.object(boto3, "client").return_value
+    text = json.dumps([dict(category="testing", rule="Add tests", pr_numbers=[1, 2, 3])])
+    if chat == "gateway":
+        payload = reply()
+        payload["choices"][0]["message"]["content"] = text
+        respx_mock.post("https://gateway.example.org/v1/chat/completions").respond(json=payload)
+        runtime.invoke_model.return_value = {
+            "body": io.BytesIO(json.dumps({"embedding": [1, 2], "inputTextTokenCount": 2}).encode())
+        }
+    else:
+        runtime.converse.return_value = {
+            "usage": {"inputTokens": 3, "outputTokens": 1},
+            "stopReason": "end_turn",
+            "output": {"message": {"content": [{"text": text}]}},
+        }
+        respx_mock.post("https://gateway.example.org/v1/embeddings").respond(
+            json={"data": [{"embedding": [1, 2]}], "usage": {"prompt_tokens": 1}}
+        )
+    records = [{"number": n, "reviews": [{"body": "Add tests", "author": "peer"}]} for n in (1, 2, 3)]
+    assert mine_records(require_model(), records)[0]["support"] == 3
+    assert json.loads(Index().vector("test")) == [1, 2]
+    if chat == "gateway":
+        assert runtime.invoke_model.call_args.kwargs["modelId"] == "embed-model"
+        runtime.converse.assert_not_called()
+    else:
+        assert runtime.converse.call_args.kwargs["modelId"] == "chat-model"
+        runtime.invoke_model.assert_not_called()

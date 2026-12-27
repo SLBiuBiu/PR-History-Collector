@@ -34,7 +34,7 @@ secrets:
 Ensure UID 10001 can read the mounted file, for example with a user ACL on
 Linux. Keep it inaccessible to other users. Recreate the service with
 `docker compose up -d --force-recreate portal` and check credential presence
-under **Providers**. Repeat for `OPENAI_API_KEY_FILE` or `PGVECTOR_DSN_FILE`
+under **Providers**. Repeat for `GATEWAY_API_KEY_FILE`, `OPENAI_API_KEY_FILE` or `PGVECTOR_DSN_FILE`
 with separate secrets. A mounted file takes precedence over a direct value.
 See the [console guide](../../docs/development/portal-api.md#using-the-console)
 for configuration and job recovery.
