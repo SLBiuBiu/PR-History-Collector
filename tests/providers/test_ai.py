@@ -132,13 +132,18 @@ def test_ollama(monkeypatch, respx_mock, vector):
     assert "Authorization" not in route.calls.last.request.headers
 
 
-def test_private_errors(monkeypatch, respx_mock, caplog):
+@pytest.mark.parametrize("status", [200, 500])
+def test_private_errors(monkeypatch, respx_mock, caplog, status):
     configure(monkeypatch)
-    respx_mock.post().respond(500, text="sensitive")
+    caplog.set_level("INFO")
+    respx_mock.post().mock(
+        return_value=httpx.Response(status, text="sensitive", extensions={"reason_phrase": b"private reason"})
+    )
     with pytest.raises(RuntimeError) as exc:
         generator_from_env().generate("input", 1)
-    for value in ("sensitive", "synthetic"):
+    for value in ("sensitive", "synthetic", "private reason"):
         assert value not in str(exc.value) + caplog.text
+    assert exc.value.__context__ is exc.value.__cause__ is None
 
 
 def test_bedrock(monkeypatch, mocker):

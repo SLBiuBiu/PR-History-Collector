@@ -92,16 +92,24 @@ class _Model:
             raise ValueError("Unsupported model provider")
 
     def _post(self, path: str, **body) -> dict:
-        response = httpx.post(
+        # The high-level client logs the remote reason phrase at INFO.
+        # Use a single transport request without proxies, retries or redirects.
+        request = httpx.Request(
+            "POST",
             self.base + path,
             headers=self.headers,
             json={"model": self.model, **body},
-            timeout=httpx.Timeout(60, connect=5),
-            trust_env=False,
-            follow_redirects=False,
+            extensions={"timeout": httpx.Timeout(60, connect=5).as_dict()},
         )
-        response.raise_for_status()
-        return response.json()
+        with httpx.HTTPTransport(trust_env=False, retries=0) as transport:
+            response = transport.handle_request(request)
+            try:
+                if not response.is_success:
+                    raise ValueError
+                response.read()
+                return response.json()
+            finally:
+                response.close()
 
     def _generation(self, prompt: str, maximum: int) -> Generation:
         if self.runtime is not None:
@@ -158,7 +166,8 @@ class _Model:
                 self.budget.halt()
             if not isinstance(exc, Exception):
                 raise
-            raise RuntimeError("Model request failed or returned invalid data") from None
+        # Raise outside the handler so even __context__ cannot expose provider data.
+        raise RuntimeError("Model request failed or returned invalid data")
 
 
 class _Generator(_Model):
