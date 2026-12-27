@@ -1,6 +1,8 @@
 [project]
 name = "pr-collector"
 version = "0.1.0"
+description = "Archive merged GitHub pull requests, reviews, comments and diffs as JSON and Markdown."
+readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE*"]
@@ -22,11 +24,22 @@ rules-miner-eval = "rules_miner.holdout:main"
 pr-collector = "collector.__main__:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "respx>=0.21", "moto>=5", "pytest-mock>=3", "ruff>=0.6", "pytest-socket>=0.7"]
+dev = ["pytest>=8", "respx>=0.21", "moto>=5", "pytest-mock>=3", "ruff>=0.6", "pytest-socket>=0.7", "pyyaml>=6"]
 
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/**/*.py",
+    "/src/portal/static/index.html",
+    "/src/portal/static/console.js",
+    "/src/portal/static/console.css",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/portal", "src/collector", "src/core", "src/providers", "src/rules_miner", "src/knowledge_base", "src/mcp_server", "src/review_advisor"]

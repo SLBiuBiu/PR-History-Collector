@@ -15,3 +15,11 @@ def test_collector_entry_point():
         "rules-miner-eval": "rules_miner.holdout:main",
         "pr-collector": "collector.__main__:main",
     }
+
+
+def test_project_metadata():
+    metadata = distribution("pr-collector").metadata
+    assert metadata["Summary"]
+    assert metadata["Description-Content-Type"] == "text/markdown"
+    assert metadata["License-Expression"] == "Apache-2.0"
+    assert "LICENSE" in metadata.get_all("License-File")

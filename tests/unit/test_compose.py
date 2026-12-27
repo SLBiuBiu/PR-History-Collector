@@ -34,9 +34,10 @@ def test_image_build_inputs():
     assert patterns[0] == "**"
     for pattern in patterns[1:]:
         if pattern.startswith("!"):
-            assert pattern in {"!LICENSE", "!uv.lock", "!pyproject.toml"} or (
+            assert pattern in {"!LICENSE", "!README.md", "!uv.lock", "!pyproject.toml"} or (
                 pattern.startswith("!src/") and pattern.endswith((".py", ".html", ".js", ".css"))
             )
     dockerfile = (ROOT / "deploy/docker/Dockerfile").read_text()
+    assert "README.md" in dockerfile
     assert "uv sync --frozen" in dockerfile
     assert "USER 10001:10001" in dockerfile

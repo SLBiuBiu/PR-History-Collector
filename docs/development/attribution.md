@@ -9,7 +9,8 @@ fixture files listed in tasks 2 through 8 of the
 [collector plan](../superpowers/plans/2026-12-27-collector-baseline.md).
 Their headers and contents showed no copyright, license or attribution notices
 to reproduce. This review excluded upstream repository-level documents.
-Third-party dependencies retain their own licenses.
+Third-party dependencies retain their own licenses. See the
+[runtime license inventory](runtime-licenses.md) for the current lockfile.
 
 Before publication, confirm permission from the rights holders to distribute
 the adapted source and tests under Apache 2.0. Review upstream terms and
