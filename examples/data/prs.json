@@ -1,0 +1,26 @@
+[
+  {
+    "number": 41,
+    "title": "Fix rounding for discounted orders",
+    "merged_at": "2026-02-01T10:00:00Z",
+    "reviews": [{"author": "sam", "state": "COMMENTED", "body": "Can we add a regression test for the half-cent case?"}]
+  },
+  {
+    "number": 42,
+    "title": "Handle missing shipping quotes",
+    "merged_at": "2026-02-02T10:00:00Z",
+    "reviews": [{"author": "lee", "state": "COMMENTED", "body": "Please cover the empty response in a test and set a timeout on the quote request."}]
+  },
+  {
+    "number": 43,
+    "title": "Fix duplicate tax charges on retry",
+    "merged_at": "2026-02-03T10:00:00Z",
+    "reviews": [{"author": "sam", "state": "COMMENTED", "body": "Set an HTTP timeout here too. Could a test reproduce the duplicate charge?"}]
+  },
+  {
+    "number": 44,
+    "title": "Fetch carrier tracking updates",
+    "merged_at": "2026-02-04T10:00:00Z",
+    "reviews": [{"author": "lee", "state": "COMMENTED", "body": "Give the carrier request a timeout so it can't hang indefinitely."}]
+  }
+]

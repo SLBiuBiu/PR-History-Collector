@@ -1,0 +1,8 @@
+[
+  {"category": "testing", "rule": "Add a regression test for each bug fix.", "pr_numbers": [41]},
+  {"category": "testing", "rule": "Add a regression test for each bug fix.", "pr_numbers": [42]},
+  {"category": "other", "rule": "Set a timeout on outbound HTTP requests.", "pr_numbers": [42]},
+  {"category": "testing", "rule": "Add a regression test for each bug fix.", "pr_numbers": [43]},
+  {"category": "other", "rule": "Set a timeout on outbound HTTP requests.", "pr_numbers": [43]},
+  {"category": "other", "rule": "Set a timeout on outbound HTTP requests.", "pr_numbers": [44]}
+]

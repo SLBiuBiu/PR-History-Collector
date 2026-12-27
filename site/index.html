@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PR History Collector · Turn review feedback into team rules</title>
+  <meta name="description" content="Archive GitHub pull requests on your infrastructure. Find recurring review requests, check the evidence and approve rules for future reviews.">
+  <link rel="canonical" href="https://the-peretz.github.io/PR-History-Collector/">
+  <meta property="og:url" content="https://the-peretz.github.io/PR-History-Collector/">
+  <meta property="og:title" content="PR History Collector">
+  <meta property="og:description" content="Turn recurring feedback from GitHub pull requests into review rules your team approves.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://the-peretz.github.io/PR-History-Collector/social.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#102732">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <nav aria-label="Project">
+      <strong>
+        <svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke-linecap="round">
+          <rect width="40" height="40" rx="11" fill="#5aead2" stroke="none"/>
+          <path d="M13 14v12m14-12v4q0 3-4 3h-6q-4 0-4 4" stroke="#103036" stroke-width="3"/>
+          <g stroke="#103036" stroke-width="3"><circle cx="13" cy="12" r="3"/><circle cx="13" cy="28" r="3"/><circle cx="27" cy="12" r="3"/></g>
+        </svg>
+        PR History Collector
+      </strong>
+      <a href="https://github.com/the-peretz/PR-History-Collector/blob/main/docs/getting-started.md">Docs</a>
+      <a href="https://github.com/the-peretz/PR-History-Collector/releases/latest">Releases</a>
+      <a class="source" href="https://github.com/the-peretz/PR-History-Collector">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <p class="label">Open source &nbsp;/&nbsp; Self-hosted</p>
+        <h1>Turn PR feedback into <em>review rules.</em></h1>
+        <p>Archive merged GitHub pull requests on your own infrastructure. Find repeated requests, check the source PRs and approve guidance for the next review.</p>
+        <a class="button" href="#quickstart">Try it offline <span aria-hidden="true">↓</span></a>
+      </div>
+      <figure>
+        <div class="frame">
+          <div class="bar"><i></i><i></i><i></i>Portal demo <time datetime="PT21S">00:21</time></div>
+          <video controls playsinline muted preload="none" poster="social.png" src="demo.mp4" aria-label="From three review requests to one approved rule" aria-describedby="caption"></video>
+        </div>
+        <figcaption id="caption">Three PRs ask for a regression test. A maintainer checks the source PRs and approves one rule for future reviews. Silent demo with simulated jobs and sample data.</figcaption>
+      </figure>
+    </section>
+    <section id="quickstart">
+      <div class="guide">
+        <div>
+          <p class="label">Offline quickstart</p>
+          <h2>Four PRs. Two patterns.</h2>
+          <p>Replay synthetic reviews with precomputed observations. Open <code>demo-history/candidates.json</code> to see which PRs support each rule. Nothing gets approved or posted.</p>
+          <a href="https://github.com/the-peretz/PR-History-Collector/blob/main/examples/README.md">See expected output and cleanup ↗</a>
+        </div>
+        <div class="terminal">
+          <p>From a terminal with Git and uv on macOS or Linux</p>
+          <pre tabindex="0" aria-label="Shell commands"><code>git clone https://github.com/the-peretz/PR-History-Collector.git
+cd PR-History-Collector
+uv run --frozen python examples/demo.py --output demo-history</code></pre>
+          <p>First run may download dependencies. No tokens or model required.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/the-peretz/PR-History-Collector/blob/main/LICENSE">Apache 2.0</a>
+    <a href="https://github.com/the-peretz/PR-History-Collector/blob/main/CONTRIBUTING.md">Contribute ↗</a>
+  </footer>
+</body>
+</html>
