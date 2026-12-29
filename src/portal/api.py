@@ -1,6 +1,7 @@
 import os
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from time import time
 
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
@@ -8,18 +9,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from collector.progress import read_progress
 from collector.repo_config import parse_repo
 from core.history import History
 from providers.storage import make_store
 from rules_miner.rules_store import approve_rules
 
-from . import billing
+from . import billing, exports, probes
 from .auth import Auth, Input, admin, require
 from .jobs import COMMANDS, enqueue, local_runner
 from .kubernetes import KubernetesRunner
 from .settings import environment, save, settings, storage
 from .state import State, audit
-from .reports import breakdown, candidate, repository_details, stored_run, stored_runs
+from .reports import RunIndex, breakdown, candidate, repository_details, stored_run
 from .visibility import check_visibility
 
 
@@ -58,18 +60,35 @@ def configured(db, repo):
 
 
 @contextmanager
-def history_for(repos):
+def configured_history(repos):
     try:
-        yield History(make_store(storage()), repos)
+        config = storage()
+        yield History(make_store(config), repos), config
     except HTTPException:
         raise
     except Exception:
         raise HTTPException(503, "Check storage settings and permissions") from None
 
 
+@contextmanager
+def history_for(repos):
+    with configured_history(repos) as (history, _):
+        yield history
+
+
 def create_app(runner=None):
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     state = State()
+    index = RunIndex(state)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            index.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
     if runner is None:
         mode = os.getenv("PORTAL_RUNNER", "local")
         if mode not in {"local", "kubernetes"}:
@@ -126,11 +145,12 @@ def create_app(runner=None):
                 dict(repo=row["repo"], mine=bool(row["mine"]), selected=bool(row["selected"]), state=row["state"])
                 for row in db.execute("SELECT * FROM repos ORDER BY repo")
             ]
-            if details:
-                jobs = db.execute("SELECT * FROM runs JOIN repos USING(repo) ORDER BY id").fetchall()
         if details and rows:
-            with history_for([row["repo"] for row in rows]) as history:
-                repository_details(history, rows, jobs)
+            repos = [row["repo"] for row in rows]
+            with configured_history(repos) as (history, config):
+                with index.open(history, config) as snapshot:
+                    latest = snapshot.latest
+                repository_details(history, rows, latest)
         return rows
 
     @app.post("/api/repos")
@@ -206,10 +226,21 @@ def create_app(runner=None):
         if hasattr(runner, "reconcile"):
             runner.reconcile(state)
         with state.connect() as db:
-            return [
+            rows = [
                 dict(row)
                 for row in db.execute("SELECT runs.* FROM runs JOIN repos USING(repo) ORDER BY id DESC LIMIT 100")
             ]
+
+        for row in rows:
+            if row["status"] == "running" and row["action"] in ("collect", "backfill"):
+                try:
+                    with history_for([row["repo"]]) as history:
+                        if data := read_progress(history.store, row, int(time())):
+                            row["progress"] = data
+                except HTTPException:
+                    # Keep run status visible when telemetry storage is unavailable.
+                    pass
+        return rows
 
     @app.get("/api/runs/{run_id}", dependencies=[Depends(require)])
     def job(run_id: int):
@@ -222,13 +253,11 @@ def create_app(runner=None):
             return dict(row)
 
     @app.get("/api/stored-runs", dependencies=[Depends(require)])
-    def records(limit: int = Query(100, ge=1, le=500)):
+    def records(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0, le=2**63 - 1)):
         if not (repos := scope()):
             return []
-        with history_for(repos) as history:
-            return sorted(stored_runs(history), key=lambda row: (row["started_at"] or "", row["run_id"]), reverse=True)[
-                :limit
-            ]
+        with configured_history(repos) as (history, config), index.open(history, config) as snapshot:
+            return snapshot.page(limit, offset)
 
     @app.get("/api/stored-runs/{run_id}", dependencies=[Depends(require)])
     def record(run_id: str):
@@ -290,12 +319,23 @@ def create_app(runner=None):
             audit(db, user, "approve rules", repo, body.rules_hash)
         return {"approved": True}
 
+    @app.post("/api/probes/{provider}", dependencies=[Depends(admin)])
+    def probe(provider: str):
+        return probes.check(provider)
+
+    @app.get("/api/repos/{owner}/{name}/rules/export/{target}", dependencies=[Depends(require)])
+    def export_rules(owner: str, name: str, target: str, rules_hash: str):
+        with state.connect() as db:
+            repo = configured(db, f"{owner}/{name}")["repo"]
+        with history_for([repo]) as history:
+            return exports.download(history, repo, target, rules_hash)
+
     @app.get("/api/costs", dependencies=[Depends(require)])
     def costs(breakdown_requested: bool = Query(False, alias="breakdown")):
         result = breakdown([])
         if (breakdown_requested or os.getenv("INGESTION_PROVIDER") == "bedrock") and (repos := scope()):
-            with history_for(repos) as history:
-                result = breakdown(stored_runs(history))
+            with configured_history(repos) as (history, config), index.open(history, config) as snapshot:
+                result = snapshot.costs.copy()
         result["account_reporting"] = billing.enabled()
         return result if breakdown_requested else {"estimated_usd": result["estimated_usd"]}
 

@@ -4,7 +4,8 @@ const $ = selector => document.querySelector(selector);
 const target = $('[name="target"]');
 const action = $('[name="action"]');
 const review = $('[name="review"]');
-const dialog = $("dialog");
+const dialog = $('dialog[aria-labelledby="repoTitle"]');
+const demo = $("#demo");
 let session, repos, settings, runs;
 let refreshTimer, reviewVersion = 0;
 const admin = () => session?.role === "admin";
@@ -76,6 +77,9 @@ function showGate(state) {
   clearTimeout(refreshTimer);
   reviewVersion++;
   dialog.close();
+  demo.close();
+  $("#setup").open = false;
+  $("#gatewayResult").textContent = $("#bedrockResult").textContent = "";
   $("#shell").hidden = $("#loading").hidden = true;
   $("#gate").hidden = false;
   const form = $("#auth");
@@ -181,6 +185,28 @@ async function navigate() {
     }
   }
 }
+
+$("#skip").onclick = event => {
+  event.preventDefault();
+  $("#title").focus();
+};
+
+$("#tryDemo").onclick = () => {
+  clearTimeout(refreshTimer);
+  $("#simulate").hidden = false;
+  $("#checklist").hidden = true;
+  $("#checklist input").checked = false;
+  demo.showModal();
+};
+$("#simulate").onclick = () => {
+  $("#simulate").hidden = true;
+  $("#checklist").hidden = false;
+  $("#checklist input").focus();
+};
+$("#exitDemo").onclick = () => demo.close();
+demo.onclose = () => {
+  if (session?.username && runs.some(run => run.status === "running")) renderRuns();
+};
 
 window.onhashchange = () => navigate().catch(error => message(error.message));
 $("#reload").onclick = () => perform(() => connect());
@@ -324,6 +350,13 @@ function runRow(run) {
     node("span", run.status, "badge " + run.status));
   details.append(summary, node("p", runMessage(run)),
     node("small", "Started " + date(run.started) + (run.finished ? " · Finished " + date(run.finished) : "")));
+  if (run.progress) {
+    const {scanned, saved, total, elapsed, eta} = run.progress;
+    const count = total == null ? scanned : scanned + " of " + total;
+    const remaining = eta == null ? "ETA unavailable" : "about " + eta + "s remaining";
+    summary.querySelector(".name").append(node("small", count + " checked · " + saved + " saved"));
+    details.append(node("p", elapsed + "s elapsed · " + remaining));
+  }
   return details;
 }
 
@@ -343,7 +376,7 @@ function renderRuns() {
     if (!rows.length) el.append(node("p", "Run details will appear here after your first job.", "empty"));
   }
   readiness();
-  if (active) refreshTimer = setTimeout(refreshRuns, 4000);
+  if (active && !demo.open) refreshTimer = setTimeout(refreshRuns, 4000);
 }
 
 async function refreshRuns() {
@@ -387,9 +420,9 @@ async function report(selector, path, render) {
   }
 }
 
-function showRecords() {
-  return report("#records", "stored-runs", (container, rows) => {
-    for (const run of rows) {
+function showRecords(offset = 0) {
+  return report("#records", "stored-runs?limit=101&offset=" + offset, (container, rows) => {
+    for (const run of rows.slice(0, 100)) {
       const item = node("details", "");
       const summary = node("summary", "", "row");
       summary.append(node("strong", run.kind), node("span", run.repos.join(", "), "name"),
@@ -402,6 +435,13 @@ function showRecords() {
         node("small", "Estimate " + usd(run.est_cost_usd) + " · " + (run.cost_basis || "No pricing basis")));
       for (const [key, value] of Object.entries(run.counts)) item.append(node("small", key + " · " + value));
       container.append(item);
+    }
+    if (offset > 0 || rows.length > 100) {
+      const pager = node("div", "", "row");
+      if (offset > 0) pager.append(button("Newer runs", () => showRecords(offset - 100)));
+      pager.append(node("small", "Page " + (offset / 100 + 1)));
+      if (rows.length > 100) pager.append(button("Older runs", () => showRecords(offset + 100)));
+      container.append(pager);
     }
   });
 }
@@ -468,7 +508,31 @@ async function showRules() {
   if (version !== reviewVersion) return;
   container.replaceChildren();
   if (!docs.length) container.textContent = "No verified rules match this selection.";
+  if (docs.length) renderQuality(container, docs);
   for (const doc of docs) renderCandidate(container, doc);
+}
+
+function renderQuality(container, docs) {
+  const counts = new Map([["high", 0], ["medium", 0], ["low", 0]]);
+  const evidence = new Set();
+  let support = 0;
+  for (const doc of docs) {
+    for (const rule of doc.rules) {
+      counts.set(rule.confidence, (counts.get(rule.confidence) || 0) + 1);
+      support += rule.support;
+      for (const n of rule.evidence_prs) evidence.add(doc.repo + "#" + n);
+    }
+  }
+  const summary = node("div", "", "intro");
+  summary.id = "quality";
+  const bands = node("div", "", "row");
+  for (const [level, count] of counts) {
+    bands.append(node("span", level[0].toUpperCase() + level.slice(1) + " " + count, "badge running"));
+  }
+  summary.append(node("h2", "Rule quality"), node("small", "Rules by confidence"), bands,
+    node("p", support + " total support · " + evidence.size + " distinct evidence PRs"),
+    node("small", "Support counts a PR once per rule. Evidence counts it once per repository across the selection."));
+  container.append(summary);
 }
 
 function renderCandidate(container, doc) {
@@ -481,6 +545,19 @@ function renderCandidate(container, doc) {
       node("small", "Confidence " + rule.confidence + " · Support " + rule.support),
       node("small", "Evidence: " + rule.evidence_prs.map(n => "#" + n).join(", ")));
     container.append(item);
+  }
+  if (doc.approved) {
+    const downloads = node("div", "", "exports");
+    const links = node("div", "", "row");
+    for (const [format, file] of Object.entries({agents: "AGENTS.md", claude: "CLAUDE.md", cursor: ".cursor/rules/review.mdc"})) {
+      const link = node("a", file, "button");
+      link.href = "/api/" + path + "/export/" + format + "?" + new URLSearchParams({rules_hash: doc.rules_hash});
+      link.download = file.split("/").pop();
+      links.append(link);
+    }
+    downloads.append(node("strong", "Download approved guidance"),
+      node("p", "Inspect each file for sensitive or unsafe instructions. Merge it carefully with existing guidance."), links);
+    container.append(downloads);
   }
   if (!doc.approved && admin()) container.append(button("Approve rules", async () => {
     if (!confirm("Approve all reviewed rules for " + doc.repo + "?")) return;
@@ -499,7 +576,31 @@ const fieldNames = {
   EMBEDDING_INPUT_USD_PER_MILLION: "Input (USD per million tokens)", VECTOR_PROVIDER: "Vector store",
 };
 
+$("#guide").onclick = () => { $("#setup").open = true; };
+$("#enterIds").onclick = () => $('[name="GITHUB_APP_ID"]').focus();
+$("#verifyRepo").onclick = () => {
+  edit();
+  $("#repository").elements.verify.checked = true;
+};
+for (const control of document.querySelectorAll("[data-probe]")) {
+  const provider = control.dataset.probe;
+  const status = $("#" + provider + "Result");
+  control.onclick = () => perform(async () => {
+    status.textContent = "Checking model access…";
+    try {
+      const result = await request("probes/" + provider, "POST");
+      status.textContent = result.message;
+    } catch (error) {
+      status.textContent = "Check failed. " + error.message;
+    }
+  });
+}
+
 function renderSettings() {
+  $("#tools").hidden = $("#guide").hidden = !admin();
+  $("#ready").textContent = settings.missing.collect.length ?
+    "Before collection, configure " + settings.missing.collect.join(", ") + "." :
+    "Collection settings are present. Verify access with GitHub before collecting.";
   const {values, choices, secrets, storage, ingestion} = settings;
   const env = $("#environment");
   env.replaceChildren();
